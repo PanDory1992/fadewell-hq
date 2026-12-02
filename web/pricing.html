@@ -61,9 +61,9 @@ function advisoryCard(row){
 if(await shell('pricing.html')){
   app.hidden=false;
   try{
-    const [d,history,progress,itemRows]=await Promise.all([
-      data(),
-      sb.from('hq_listing_snapshots').select('vinted_item_id,captured_at,price_pln,favourites,views,visible').like('source','github_actions_vinted%').order('captured_at',{ascending:false}).limit(5000),
+    const d=await data();
+    const [history,progress,itemRows]=await Promise.all([
+      sb.rpc('hq_browser_pricing_history',{p_vinted_item_ids:d.items.filter(item=>item.ledger_status==='LISTED-BACKLOG'&&item.vinted_item_id).map(item=>String(item.vinted_item_id))}),
       sb.from('hq_experiment_progress').select('*').in('status',['WAITING_EXECUTION','ACTIVE','EVALUATE']).order('planned_start_on'),
       sb.from('hq_experiment_item_cockpit').select('*')
     ]);

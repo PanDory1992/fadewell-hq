@@ -155,8 +155,15 @@ async function refreshChangedData(cached,entities){
   return buildData(next);
 }
 
-export async function data(){
+export async function data({force=false}={}){
   const cached=await cacheGet();
+  // A completed owner action is already committed in Supabase.  Do not make
+  // its author wait for the asynchronous browser-delta feed before seeing it.
+  if(force){
+    const changes=await changesSince(cached?.cursor||0).catch(()=>[]),next=await loadData();
+    await cachePut({data:pack(next),cursor:latestCursor(changes)||cached?.cursor||0,savedAt:Date.now()});
+    return next;
+  }
   if(cached?.data){
     const changes=await changesSince(cached.cursor).catch(()=>null);
     if(changes?.length){
