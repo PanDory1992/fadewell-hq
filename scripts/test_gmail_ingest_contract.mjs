@@ -37,3 +37,5 @@ assert.doesNotMatch(systemPage, /functions\/v1\/hq-gmail-sync/, 'HQ System must 
 assert.doesNotMatch(systemPage, /Połącz Gmail/, 'HQ System must not tell the owner to reconnect the retired integration');
 
 console.log('Gmail ingest boundary contract checks passed');
+
+await import('./test_gmail_photo_dispatch_isolation.mjs');

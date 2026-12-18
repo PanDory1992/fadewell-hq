@@ -228,16 +228,38 @@ Deno.serve(async request => {
       }
     }
 
-    // The Gmail Apps Script retries the same overlap on failure. Pending rows
-    // make both repeated mail delivery and workflow-dispatch retries safe.
-    const pending = await readJson(await rest('hq_purchase_photo_ingest_jobs?select=source_event_id&state=eq.PENDING&limit=1'), 'Pending purchase photo lookup');
-    if (pending.length) await dispatchPurchasePhotos();
+    // The queue is durable. A failure to wake the photo worker must not
+    // invalidate committed Gmail intake; later invocations can try again.
+    let purchasePhotosStatus: 'no_pending' | 'dispatched' | 'retry_pending' = 'no_pending';
+    let purchasePhotosFailureStage: 'queue_lookup' | 'dispatch' | null = null;
+    let oldestPendingPhotoJobAt: string | null = null;
+    let purchasePhotosStage: 'queue_lookup' | 'dispatch' = 'queue_lookup';
+    try {
+      const pendingResponse = await rest('hq_purchase_photo_ingest_jobs?select=created_at&state=eq.PENDING&order=created_at.asc&limit=1', {
+        signal: AbortSignal.timeout(5_000)
+      });
+      const pending = await readJson(pendingResponse, 'Pending purchase photo lookup');
+      if (!Array.isArray(pending)) throw new Error('Pending purchase photo lookup returned no list');
+      if (pending.length) {
+        oldestPendingPhotoJobAt = typeof pending[0]?.created_at === 'string' ? pending[0].created_at : null;
+        purchasePhotosStage = 'dispatch';
+        await dispatchPurchasePhotos();
+        purchasePhotosStatus = 'dispatched';
+      }
+    } catch {
+      purchasePhotosStatus = 'retry_pending';
+      purchasePhotosFailureStage = purchasePhotosStage;
+      console.warn('Purchase photo worker wake-up deferred', { stage: purchasePhotosStage, oldest_pending_at: oldestPendingPhotoJobAt });
+    }
 
     const finishedAt = new Date().toISOString();
     const counts = { last_scanned_count: scanned, last_received_count: received, last_applied_count: applied, last_review_count: review, last_noise_count: noise, last_trashed_count: 0 };
     await patchSyncState({ last_success_at: finishedAt, last_finished_at: finishedAt, last_error: null, ...counts });
     await finishSyncRun(runId, { status: 'SUCCEEDED', finished_at: finishedAt, scanned_count: scanned, received_count: received, applied_count: applied, review_count: review, noise_count: noise, trashed_count: 0, error: null });
-    return reply({ ok: true, scanned, received, applied, review, noise });
+    return reply({
+      ok: true, scanned, received, applied, review, noise,
+      purchase_photos: { status: purchasePhotosStatus, failure_stage: purchasePhotosFailureStage, oldest_pending_at: oldestPendingPhotoJobAt }
+    });
   } catch (error) {
     const finishedAt = new Date().toISOString();
     const message = String(error instanceof Error ? error.message : error).slice(0, 2000);

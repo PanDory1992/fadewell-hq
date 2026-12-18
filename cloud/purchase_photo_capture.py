@@ -15,7 +15,7 @@ import re
 import sys
 import time
 import unicodedata
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -365,6 +365,31 @@ def process(hq, vinted, orders, job):
     return linked, len(ids)
 
 
+
+def report_vinted_dependency_denial(error, jobs, phase):
+    """Report a dependency failure without consuming individual purchase attempts."""
+    status = error.response.status_code if error.response is not None else None
+    if status not in (401, 403):
+        return False
+    oldest_age = "unknown"
+    if not jobs:
+        oldest_age = "n/a"
+    else:
+        try:
+            oldest = datetime.fromisoformat(jobs[0]["created_at"].replace("Z", "+00:00"))
+            if oldest.tzinfo is not None:
+                oldest_age = str(max(0, int((datetime.now(timezone.utc) - oldest).total_seconds() // 60)))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass
+    print(
+        f"VINTED_ACCESS_DENIED: HTTP {status} during {phase}; "
+        f"pending_batch_size={len(jobs)} (max 30); oldest_pending_age_minutes={oldest_age}. "
+        "No purchase job was updated.",
+        file=sys.stderr,
+    )
+    return True
+
+
 def main():
     if not HQ_URL or not HQ_KEY:
         raise RuntimeError("HQ service credentials are not configured")
@@ -402,13 +427,20 @@ def main():
         return
     if not COOKIE:
         raise RuntimeError("Vinted buyer session is not configured")
-    vinted = Vinted(load_session_cookie(), force_refresh=os.environ.get("VINTED_FORCE_REFRESH") == "true")
-    save_session_cookie(vinted.cookie_header())
-    if not jobs:
-        print("Vinted buyer session checked and preserved")
-        return
-    orders = vinted.orders()
-    save_session_cookie(vinted.cookie_header())
+    phase = "buyer session check"
+    try:
+        vinted = Vinted(load_session_cookie(), force_refresh=os.environ.get("VINTED_FORCE_REFRESH") == "true")
+        save_session_cookie(vinted.cookie_header())
+        if not jobs:
+            print("Vinted buyer session checked and preserved")
+            return
+        phase = "order listing"
+        orders = vinted.orders()
+        save_session_cookie(vinted.cookie_header())
+    except requests.HTTPError as error:
+        if report_vinted_dependency_denial(error, jobs, phase):
+            raise SystemExit(1) from None
+        raise
     failed = 0
     for job in jobs:
         try:

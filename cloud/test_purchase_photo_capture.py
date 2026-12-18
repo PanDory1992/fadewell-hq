@@ -1,8 +1,11 @@
 import base64
+import io
+import os
 import json
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -86,6 +89,39 @@ class CaptureTest(unittest.TestCase):
              patch('purchase_photo_capture.Vinted') as vinted:
             main()
             vinted.assert_not_called()
+
+    def test_vinted_denial_reports_dependency_and_preserves_pending_jobs(self):
+        for status_code, phase in [(403, "buyer session check"), (401, "order listing")]:
+            with self.subTest(status=status_code, phase=phase):
+                response = requests.Response()
+                response.status_code = status_code
+                err = requests.HTTPError("raw provider detail must not be logged", response=response)
+                hq = MagicMock()
+                hq.table.return_value = [{"created_at": "2026-01-01T00:00:00Z"}]
+                captured = io.StringIO()
+                with patch.dict(os.environ, {}, clear=True), \
+                     patch('purchase_photo_capture.HQ_URL', 'https://example.supabase.co'), \
+                     patch('purchase_photo_capture.HQ_KEY', 'test'), \
+                     patch('purchase_photo_capture.COOKIE', 'test'), \
+                     patch('purchase_photo_capture.Hq', return_value=hq), \
+                     patch('purchase_photo_capture.Vinted') as vinted, \
+                     patch('purchase_photo_capture.save_session_cookie'), \
+                     patch('purchase_photo_capture.update_job') as update, \
+                     redirect_stderr(captured):
+                    if phase == "buyer session check":
+                        vinted.side_effect = err
+                    else:
+                        vinted.return_value.orders.side_effect = err
+                    with self.assertRaises(SystemExit) as failure:
+                        main()
+                    self.assertEqual(failure.exception.code, 1)
+                    self.assertEqual(hq.table.call_count, 1)
+                    update.assert_not_called()
+                output = captured.getvalue()
+                self.assertIn(f"HTTP {status_code} during {phase}", output)
+                self.assertIn("pending_batch_size=1", output)
+                self.assertRegex(output, r"oldest_pending_age_minutes=\d+")
+                self.assertNotIn("raw provider detail", output)
 
     def test_server_order_payload(self):
         page = '<script>self.__next_f.push([1,"2d:[\\\"x\\\",{\\\"preloadedOrders\\\":{\\\"orders\\\":[{\\\"transactionId\\\":123,\\\"conversationId\\\":\\\"456\\\"}]}}]"])</script>'
