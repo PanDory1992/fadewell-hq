@@ -78,7 +78,8 @@ def run_wardrobe(rpc: Rpc, source: WardrobeSource, scope: str, seller_id: int, *
             if item.price!=item.price.quantize(Decimal('0.01')):
                 raise ValueError('excess price precision')
             items.append({'id':item.id,'seller_id':item.seller_id,'price':format(item.price,'.2f'),
-                          'currency':item.currency,'status':item.status})
+                          'currency':item.currency,'status':item.status,'title':item.title,'views':item.views,
+                          'favourites':item.favourites,'visible':item.visible,'photo_url':item.photo_url,'condition_label':item.condition_label})
     except GateClosed:
         return Outcome('fence_lost')
     except ReadFailed as exc:
