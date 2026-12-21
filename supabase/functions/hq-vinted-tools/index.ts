@@ -44,13 +44,25 @@ Deno.serve(async request => {
   const { data: user } = await db.auth.getUser(authorization.replace(/^Bearer\s+/i, ''));
 
   const body = await request.json().catch(() => ({})) as { action?: string; capability?: string; arguments?: unknown };
+  if (body.action === 'login_ticket') {
+    // One-time ticket for RUN_VINTED_GATEWAY_LOGIN.cmd (fadewell-login://), valid 20 minutes.
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const ticket = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ticket))))
+      .map(b => b.toString(16).padStart(2, '0')).join('');
+    const expires = new Date(Date.now() + 20 * 60 * 1000).toISOString();
+    const { error } = await db.from('hq_vinted_login_tickets').insert({ token_hash: hash, created_by: user?.user?.id ?? null, expires_at: expires });
+    if (error) return reply({ error: 'Could not create a login ticket.' }, 500);
+    return reply({ ticket, expires_at: expires, url: `fadewell-login://start/?ticket=${ticket}` });
+  }
   if (body.action === 'health') {
     const [session, runs] = await Promise.all([
-      db.from('hq_vinted_gateway_session').select('refresh_iat,updated_at,upstream_sha').eq('id', 'primary').maybeSingle(),
+      db.from('hq_vinted_gateway_session').select('refresh_iat,updated_at,upstream_sha,updated_by,source').eq('id', 'primary').maybeSingle(),
       db.from('hq_collector_runs').select('source,status,started_at,finished_at,item_count,error').order('started_at', { ascending: false }).limit(8),
     ]);
     return reply({
-      session: session.data ? { refreshed_at: new Date(Number(session.data.refresh_iat) * 1000).toISOString(), saved_at: session.data.updated_at, upstream: session.data.upstream_sha } : null,
+      session: session.data ? { refreshed_at: new Date(Number(session.data.refresh_iat) * 1000).toISOString(), saved_at: session.data.updated_at, upstream: session.data.upstream_sha, by: session.data.updated_by } : null,
+      last_whoami: (await db.from('hq_vinted_gateway_calls').select('state,error,finished_at').eq('capability', 'whoami').not('finished_at', 'is', null).order('finished_at', { ascending: false }).limit(1).maybeSingle()).data,
       collector_runs: runs.data || [],
     });
   }

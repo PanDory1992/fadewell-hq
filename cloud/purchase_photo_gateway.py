@@ -79,8 +79,6 @@ class GatewayBuyer:
     def from_env(cls, force_refresh: bool = False) -> "GatewayBuyer":
         env = os.environ
         seed = env.get("VINTED_GATEWAY_SESSION_SEED", "")
-        if not seed:
-            raise RuntimeError("Vinted Gateway session is not configured")
         try:
             gateway = build(seed, store=SupabaseStore.from_env(dict(env)),
                             budget=int(env.get("HQ_VG2_BUDGET") or "150"), pace_s=float(env.get("HQ_VG2_PACE_S") or "2.0"))

@@ -177,7 +177,36 @@ class SupabaseStore:
             return cls(env['SUPABASE_URL'], env['SUPABASE_SERVICE_ROLE_KEY'], env.get('GITHUB_RUN_ID') or 'gateway')
         return None
 
+    def load_session(self) -> Optional[SessionState]:
+        """Current session from Supabase Vault (written by workers and by the HQ re-login)."""
+        r = self.requests.post(f'{self.base}/rpc/get_hq_vinted_gateway_session', headers=self.headers, json={}, timeout=30)
+        r.raise_for_status()
+        data = r.json()
+        if not isinstance(data, dict) or not isinstance(data.get('cookies'), dict) or data.get('domain', DOMAIN) != DOMAIN:
+            return None
+        cookies = up_session._keep({str(k): str(v) for k, v in data['cookies'].items()})
+        if not (cookies.get('refresh_token_web') or cookies.get('access_token_web')):
+            return None
+        return SessionState(cookies, str(data.get('source') or 'wizard'), 'store')
+
+    def save_session(self, state: SessionState, sealed: Optional[bytes] = None) -> bool:
+        body = {'p_session': {'domain': DOMAIN, 'source': state.source, 'cookies': state.cookies, 'upstream': UPSTREAM_SHA},
+                'p_refresh_iat': int(state.refresh_iat), 'p_by': str(self.actor),
+                'p_sealed': sealed.decode('ascii') if sealed else None}
+        last = None
+        for attempt in range(3):
+            try:
+                r = self.requests.post(f'{self.base}/rpc/put_hq_vinted_gateway_session', headers=self.headers,
+                                       json=body, timeout=30)
+                r.raise_for_status()
+                return bool(r.json())
+            except Exception as exc:
+                last = exc
+                time.sleep(2 * (attempt + 1))
+        raise OSError(f'session_store_save_failed: {type(last).__name__}')
+
     def load(self) -> Optional[bytes]:
+        """Legacy sealed blob (key derived from the seed secret); read once for migration."""
         r = self.requests.get(f'{self.base}/hq_vinted_gateway_session', headers=self.headers,
                               params={'select': 'sealed', 'id': 'eq.primary'}, timeout=30)
         r.raise_for_status()
@@ -200,18 +229,32 @@ class SupabaseStore:
 
 
 def choose_state(seed: str, sealed_path: Optional[Path], store: Optional[SupabaseStore] = None) -> SessionState:
-    """Newest valid tokens win; a seed from a newer login replaces old state."""
-    best = parse_seed(seed)
-    blobs = []
+    """Newest valid tokens win (Vault, legacy sealed, file, seed); a newer login replaces old state."""
+    candidates: list[SessionState] = []
+    seed_error: Optional[ConfigError] = None
+    try:
+        seeded: Optional[SessionState] = parse_seed(seed)
+    except ConfigError as exc:
+        seeded, seed_error = None, exc
     if store is not None:
-        blobs.append(store.load())
-    if sealed_path and sealed_path.is_file():
-        blobs.append(sealed_path.read_bytes())
-    for blob in blobs:
-        sealed = unseal(blob, seed) if blob else None
-        if sealed and sealed.refresh_iat >= best.refresh_iat and (best.origin == 'seed' or sealed.refresh_iat > best.refresh_iat):
-            best = sealed
-    return best
+        current = store.load_session()
+        if current is not None:
+            candidates.append(current)
+        if seeded is not None:
+            legacy = store.load()
+            sealed = unseal(legacy, seed) if legacy else None
+            if sealed is not None:
+                candidates.append(sealed)
+    if seeded is not None and sealed_path and sealed_path.is_file():
+        sealed = unseal(sealed_path.read_bytes(), seed)
+        if sealed is not None:
+            candidates.append(sealed)
+    if seeded is not None:
+        candidates.append(seeded)
+    if not candidates:
+        raise seed_error or ConfigError('session_missing')
+    rank = {'store': 3, 'sealed': 2, 'seed': 1}
+    return max(candidates, key=lambda c: (c.refresh_iat, rank.get(c.origin, 0)))
 
 
 # --- network guard -------------------------------------------------------------
@@ -287,12 +330,18 @@ def build(seed: str, sealed_path: Optional[Path] = None, *, store: Optional[Supa
     up_http.RATE_PACE = max(float(pace_s), 0.6)
     holder: dict = {}
 
+    seed_ok = True
+    try:
+        parse_seed(seed)
+    except ConfigError:
+        seed_ok = False
+
     def save_everywhere() -> None:
-        if sealed_path is not None:
+        if sealed_path is not None and seed_ok:
             write_sealed(sealed_path, state, seed)
         if store is not None:
             try:
-                store.save(seal(state, seed), state.refresh_iat)
+                store.save_session(state, seal(state, seed) if seed_ok else None)
             except OSError as exc:
                 if 'gateway' in holder:
                     holder['gateway'].persist_error = str(exc)
@@ -311,8 +360,8 @@ def build(seed: str, sealed_path: Optional[Path] = None, *, store: Optional[Supa
         client.http.on_unauthorized = None
     gateway = Gateway(client, guard, state, sealed_path)
     holder['gateway'] = gateway
-    if state.origin == 'seed' or (store is not None and sealed_path is not None):
-        save_everywhere()  # adopt the seed, or carry a file state into the shared store
+    if state.origin != 'store' and (store is not None or state.origin == 'seed'):
+        save_everywhere()  # adopt the seed, or carry an older stored state into the Vault
     return gateway
 
 

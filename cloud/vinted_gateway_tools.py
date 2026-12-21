@@ -127,7 +127,7 @@ def main() -> int:
         else:
             try:
                 if gateway is None:
-                    gateway = build(env['VINTED_GATEWAY_SESSION_SEED'], store=SupabaseStore.from_env(env),
+                    gateway = build(env.get('VINTED_GATEWAY_SESSION_SEED', ''), store=SupabaseStore.from_env(env),
                                     budget=int(env.get('HQ_VG2_BUDGET') or '60'), pace_s=float(env.get('HQ_VG2_PACE_S') or '2.0'))
                 result = jsonable(execute(gateway, capability, arguments))
                 state = 'DONE'

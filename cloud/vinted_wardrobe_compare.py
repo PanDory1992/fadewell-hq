@@ -45,7 +45,7 @@ def public_read():
 
 
 def account_read(env):
-    gw = build(env['VINTED_GATEWAY_SESSION_SEED'], store=SupabaseStore.from_env(env), budget=8)
+    gw = build(env.get('VINTED_GATEWAY_SESSION_SEED', ''), store=SupabaseStore.from_env(env), budget=8)
     items, page, pages, anchor = {}, 1, 1, int(time.time())
     try:
         while page <= pages:
