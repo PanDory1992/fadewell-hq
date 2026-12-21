@@ -145,6 +145,7 @@ class GatewayBuyer:
 
     def listing(self, listing_id):
         response = self.http.get(f"https://www.vinted.pl/items/{listing_id}", headers={"Accept": "text/html,application/xhtml+xml"})
+        self.last_listing_status = response.status_code
         if response.status_code == 404:
             return "", []
         response.raise_for_status()

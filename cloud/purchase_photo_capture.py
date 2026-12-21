@@ -429,6 +429,7 @@ def main():
         print(f"Vinted buyer access confirmed: {len(ids)} listing(s), photo counts {counts}, transaction photo fallback {fallback}")
         if not fallback and not any(counts):
             print(f"Transaction keys (no values): {sorted(transaction)[:40]}")
+            print(f"Listing page status: {getattr(vinted, 'last_listing_status', 'n/a')}; order row keys: {sorted(matches[0])[:40]}")
         return
     replay_receipt_id = os.environ.get("VINTED_REPLAY_RECEIPT_ID", "").strip()
     if replay_receipt_id:
