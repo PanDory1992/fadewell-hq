@@ -229,5 +229,70 @@ class PurchaseTest(Base):
         self.assertEqual(plan[0].den_id, 'DEN-1')
 
 
+
+class FakeStore:
+    def __init__(self, blob=None, fail=False):
+        self.blob, self.iat, self.fail, self.saves = blob, 0, fail, 0
+
+    def load(self):
+        return self.blob
+
+    def save(self, blob, iat):
+        if self.fail:
+            raise OSError('session_store_save_failed: test')
+        self.saves += 1
+        if iat >= self.iat:
+            self.blob, self.iat = blob, iat
+        return True
+
+
+class StoreTest(Base):
+    def test_seed_and_file_state_are_carried_into_shared_store(self):
+        s = seed()
+        store = FakeStore()
+        gw.build(s, None, store=store)
+        self.assertEqual(gw.unseal(store.blob, s).origin, 'sealed')
+        newer = gw.parse_seed(s)
+        newer.cookies['refresh_token_web'] = jwt(iat=6000)
+        gw.write_sealed(self.sealed, newer, s)
+        gw.build(s, self.sealed, store=store)
+        self.assertEqual(gw.unseal(store.blob, s).refresh_iat, 6000)
+        self.assertEqual(gw.choose_state(s, None, store).refresh_iat, 6000)
+
+    def test_rotation_reaches_store_and_failure_is_reported(self):
+        s = seed()
+        store = FakeStore()
+        new_refresh = jwt(iat=9999)
+        self.network(reply(200, {}, {'access_token_web': jwt(), 'refresh_token_web': new_refresh}))
+        g = gw.build(s, None, store=store)
+        self.assertTrue(g.client.refresh())
+        self.assertEqual(gw.unseal(store.blob, s).cookies['refresh_token_web'], new_refresh)
+        broken = FakeStore()
+        g2 = gw.build(s, None, store=broken)
+        broken.fail = True
+        g2.client.http.on_unauthorized = None
+        g2.client._persist()
+        self.assertIn('session_store_save_failed', g2.persist_error)
+
+
+class AdapterTest(Base):
+    def test_requests_face_for_legacy_collectors(self):
+        from vinted_gateway_http import GatewayHTTP
+        fake = self.network(reply(200, {'items': []}), reply(403, '<html>x</html>'))
+        http = GatewayHTTP(gw.build_anonymous())
+        r = http.get('https://www.vinted.pl/api/v2/wardrobe/1/items', params={'page': 1},
+                     headers={'User-Agent': 'Mozilla/old', 'Accept': 'application/json'}, timeout=30)
+        self.assertEqual((r.status_code, r.json()), (200, {'items': []}))
+        self.assertEqual(fake.calls[0][2], {'page': 1})
+        blocked = http.get('https://www.vinted.pl/items/5')
+        self.assertEqual(blocked.status_code, 403)
+        again = http.get('https://www.vinted.pl/items/6')
+        self.assertEqual(again.status_code, 403)
+        self.assertEqual(len(fake.calls), 2)
+        import requests
+        with self.assertRaises(requests.HTTPError):
+            again.raise_for_status()
+
+
 if __name__ == '__main__':
     unittest.main()

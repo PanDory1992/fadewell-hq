@@ -153,14 +153,62 @@ def write_sealed(path: Path, state: SessionState, seed: str) -> None:
     os.replace(tmp, path)
 
 
-def choose_state(seed: str, sealed_path: Optional[Path]) -> SessionState:
+class SupabaseStore:
+    """Shared sealed state in ``hq_vinted_gateway_session`` (service role only).
+
+    Every Gateway worker (branch or main, any workflow) reads and writes the
+    same row, so a token rotated by one run is what the next run uses. Saves
+    are monotonic in the database: an older refresh token never wins.
+    """
+
+    def __init__(self, url: str, key: str, actor: str = 'gateway'):
+        import requests
+        self.requests = requests
+        self.base = url.rstrip('/') + '/rest/v1'
+        self.headers = {'apikey': key, 'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
+        self.actor = actor
+
+    @classmethod
+    def from_env(cls, env: dict) -> Optional['SupabaseStore']:
+        if env.get('SUPABASE_URL') and env.get('SUPABASE_SERVICE_ROLE_KEY'):
+            return cls(env['SUPABASE_URL'], env['SUPABASE_SERVICE_ROLE_KEY'], env.get('GITHUB_RUN_ID') or 'gateway')
+        return None
+
+    def load(self) -> Optional[bytes]:
+        r = self.requests.get(f'{self.base}/hq_vinted_gateway_session', headers=self.headers,
+                              params={'select': 'sealed', 'id': 'eq.primary'}, timeout=30)
+        r.raise_for_status()
+        rows = r.json()
+        return rows[0]['sealed'].encode('ascii') if rows else None
+
+    def save(self, blob: bytes, refresh_iat: int) -> bool:
+        last = None
+        for attempt in range(3):
+            try:
+                r = self.requests.post(f'{self.base}/rpc/save_hq_vinted_gateway_session', headers=self.headers, timeout=30,
+                                       json={'p_sealed': blob.decode('ascii'), 'p_refresh_iat': int(refresh_iat),
+                                             'p_upstream_sha': UPSTREAM_SHA, 'p_by': str(self.actor)})
+                r.raise_for_status()
+                return bool(r.json())
+            except Exception as exc:  # network or HTTP: retry, then report
+                last = exc
+                time.sleep(2 * (attempt + 1))
+        raise OSError(f'session_store_save_failed: {type(last).__name__}')
+
+
+def choose_state(seed: str, sealed_path: Optional[Path], store: Optional[SupabaseStore] = None) -> SessionState:
     """Newest valid tokens win; a seed from a newer login replaces old state."""
-    seeded = parse_seed(seed)
+    best = parse_seed(seed)
+    blobs = []
+    if store is not None:
+        blobs.append(store.load())
     if sealed_path and sealed_path.is_file():
-        sealed = unseal(sealed_path.read_bytes(), seed)
-        if sealed and sealed.refresh_iat >= seeded.refresh_iat:
-            return sealed
-    return seeded
+        blobs.append(sealed_path.read_bytes())
+    for blob in blobs:
+        sealed = unseal(blob, seed) if blob else None
+        if sealed and sealed.refresh_iat >= best.refresh_iat and (best.origin == 'seed' or sealed.refresh_iat > best.refresh_iat):
+            best = sealed
+    return best
 
 
 # --- network guard -------------------------------------------------------------
@@ -218,6 +266,7 @@ class Gateway:
     guard: Guard
     state: SessionState
     sealed_path: Optional[Path]
+    persist_error: Optional[str] = None
 
     def cookie_claims(self) -> dict[str, Any]:
         now = time.time()
@@ -228,16 +277,27 @@ class Gateway:
         return out
 
 
-def build(seed: str, sealed_path: Optional[Path], *, budget: int = DEFAULT_BUDGET,
-          pace_s: float = DEFAULT_PACE_S, allow_shared_refresh: bool = False) -> Gateway:
-    state = choose_state(seed, sealed_path)
+def build(seed: str, sealed_path: Optional[Path] = None, *, store: Optional[SupabaseStore] = None,
+          budget: int = DEFAULT_BUDGET, pace_s: float = DEFAULT_PACE_S, allow_shared_refresh: bool = False) -> Gateway:
+    state = choose_state(seed, sealed_path, store)
     up_http.RATE_PACE = max(float(pace_s), 0.6)
+    holder: dict = {}
 
-    def persist(client: Vinted) -> None:
-        merged = up_session._keep({**state.cookies, **client.cookies()})
-        state.cookies = merged
+    def save_everywhere() -> None:
         if sealed_path is not None:
             write_sealed(sealed_path, state, seed)
+        if store is not None:
+            try:
+                store.save(seal(state, seed), state.refresh_iat)
+            except OSError as exc:
+                if 'gateway' in holder:
+                    holder['gateway'].persist_error = str(exc)
+                print(f'::error title=Gateway session not persisted::{exc}')
+                raise
+
+    def persist(client: Vinted) -> None:
+        state.cookies = up_session._keep({**state.cookies, **client.cookies()})
+        save_everywhere()
 
     client = Vinted(state.cookies, domain=DOMAIN, persist_fn=persist)
     guard = Guard(budget=budget)
@@ -246,14 +306,29 @@ def build(seed: str, sealed_path: Optional[Path], *, budget: int = DEFAULT_BUDGE
         # Same rule as upstream cmd_login: never refresh tokens shared with a browser.
         client.http.on_unauthorized = None
     gateway = Gateway(client, guard, state, sealed_path)
-    if sealed_path is not None and state.origin == 'seed':
-        write_sealed(sealed_path, state, seed)  # first run: the seed becomes the sealed state
+    holder['gateway'] = gateway
+    if state.origin == 'seed' or (store is not None and sealed_path is not None):
+        save_everywhere()  # adopt the seed, or carry a file state into the shared store
     return gateway
+
+
+def build_anonymous(*, budget: int = DEFAULT_BUDGET, pace_s: float = DEFAULT_PACE_S) -> Gateway:
+    """Upstream client without the owner's account: public pages and wardrobe.
+
+    Same curl_cffi transport and guard; anonymous cookies come from the first
+    page visit. Never touches the account session, so it cannot revoke it.
+    """
+    up_http.RATE_PACE = max(float(pace_s), 0.6)
+    client = Vinted(None, domain=DOMAIN)
+    guard = Guard(budget=budget)
+    _install_guard(client, guard)
+    return Gateway(client, guard, SessionState({}, 'anonymous', 'anonymous'), None)
 
 
 def blocked(response: up_http.Response) -> bool:
     return response.blocked or response.status == 403
 
 
-__all__ = ['ConfigError', 'Gateway', 'GatewayStop', 'Guard', 'SessionState', 'UPSTREAM_SHA', 'build',
+__all__ = ['ConfigError', 'Gateway', 'GatewayStop', 'Guard', 'SessionState', 'SupabaseStore', 'UPSTREAM_SHA', 'build',
+           'build_anonymous',
            'choose_state', 'parse_seed', 'seal', 'unseal', 'up_config']

@@ -11,7 +11,7 @@ import os
 import sys
 from pathlib import Path
 
-from vinted_upstream_gateway import UPSTREAM_SHA, ConfigError, GatewayStop, build, up_http
+from vinted_upstream_gateway import UPSTREAM_SHA, ConfigError, GatewayStop, SupabaseStore, build, up_http
 
 
 def classify(gateway, response) -> str:
@@ -36,9 +36,9 @@ def run(env: dict) -> tuple[int, dict]:
         expected = int(env.get('VINTED_USER_ID', ''))
     except ValueError:
         return 2, {**report, 'outcome': 'config_error', 'reason': 'user_id_missing'}
-    sealed = Path(env.get('HQ_VG2_SESSION_FILE') or '.vinted-gateway-session.enc')
+    sealed = Path(env['HQ_VG2_SESSION_FILE']) if env.get('HQ_VG2_SESSION_FILE') else None
     try:
-        gateway = build(env.get('VINTED_GATEWAY_SESSION_SEED', ''), sealed, budget=4,
+        gateway = build(env.get('VINTED_GATEWAY_SESSION_SEED', ''), sealed, store=SupabaseStore.from_env(env), budget=4,
                         allow_shared_refresh=env.get('HQ_VG2_SEED_DEDICATED') == 'true')
     except ConfigError as exc:
         return 2, {**report, 'outcome': 'config_error', 'reason': str(exc)}
@@ -69,7 +69,10 @@ def run(env: dict) -> tuple[int, dict]:
             outcome = classify(gateway, response)
     report.update(outcome=outcome, final_status=status, attempts=gateway.guard.attempts,
                   refreshes=gateway.guard.refreshes, statuses=gateway.guard.statuses,
-                  denied_latched=gateway.guard.denied, **gateway.cookie_claims())
+                  denied_latched=gateway.guard.denied, session_store='supabase' if env.get('SUPABASE_URL') else 'file',
+                  persist_error=gateway.persist_error, **gateway.cookie_claims())
+    if gateway.persist_error:
+        return 1, {**report, 'outcome': 'session_not_persisted'}
     return (0 if outcome == 'verified' else 1), report
 
 
