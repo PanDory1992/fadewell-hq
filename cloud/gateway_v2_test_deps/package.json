@@ -1,0 +1,7 @@
+{
+  "name": "fadewell-vg2-pglite",
+  "private": true,
+  "dependencies": {
+    "@electric-sql/pglite": "0.3.15"
+  }
+}
