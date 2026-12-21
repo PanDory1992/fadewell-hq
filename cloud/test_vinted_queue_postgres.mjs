@@ -54,8 +54,19 @@ try {
   assert.equal((await one("select public.hq_vg2_stage_wardrobe('stage-account',$1,$2,42,clock_timestamp(),1,$3::jsonb) as ok",stageParams)).ok,true);
   assert.equal((await one('select count(*)::int as n from public.hq_vg2_snapshot_items where job_id=$1',[stageJob])).n,1);
   assert.equal((await one("select health from public.hq_vg2_scopes where scope='stage-account'")).health,'healthy');
+  const photoJob=(await one("select public.hq_vg2_enqueue('photos','get_transaction','photo:123','p1') as id")).id;
+  await one("select public.hq_vg2_enqueue('photos','get_transaction','photo:999','p2')");
+  const photoLease=(await one("select public.hq_vg2_claim('photos',60,'get_transaction','photo:123') as lease")).lease;
+  assert.equal(photoLease.id,photoJob);
+  const digest='a'.repeat(64),photo=[{listing_id:'5',den_id:'DEN-1',ordinal:1,sha256:digest,mime:'image/png',bytes:100,key:`vg2/${photoJob}/5/${digest}.png`}];
+  const photoArgs=[photoJob,photoLease.token,JSON.stringify(photo)];
+  assert.equal((await one("select public.hq_vg2_finish('photos',$1,$2,200,true,null) as ok",photoArgs.slice(0,2))).ok,false);
+  await assert.rejects(db.query("select public.hq_vg2_stage_photos('photos',$1,$2,'123',array['DEN-1','DEN-2'],$3::jsonb)",photoArgs),/incomplete or ambiguous/);
+  assert.equal((await one('select count(*)::int as n from public.hq_vg2_photo_items where job_id=$1',[photoJob])).n,0);
+  assert.equal((await one("select public.hq_vg2_stage_photos('photos',$1,$2,'123',array['DEN-1'],$3::jsonb) as ok",photoArgs)).ok,true);
+  assert.equal((await one('select count(*)::int as n from public.hq_vg2_photo_items where job_id=$1',[photoJob])).n,1);
   await db.exec('reset role');
-  console.log('Role isolation, service-role execution, cooldown, fencing, invalid-200 and atomic staging checks passed');
+  console.log('Role isolation, service-role execution, cooldown, fencing, invalid-200, wardrobe and photo atomic staging checks passed');
 } finally {
   await db.close();
 }
