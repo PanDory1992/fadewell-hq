@@ -42,13 +42,33 @@ create table public.hq_vg2_requests (
   primary key(scope,request_key)
 );
 
+-- Normalized wardrobe staging only; existing HQ snapshot tables untouched.
+create table public.hq_vg2_snapshots (
+  job_id uuid primary key references public.hq_vg2_jobs(id),
+  seller_id bigint not null check (seller_id>0),
+  captured_at timestamptz not null,
+  item_count integer not null check (item_count>=0)
+);
+create table public.hq_vg2_snapshot_items (
+  job_id uuid not null references public.hq_vg2_snapshots(job_id),
+  listing_id bigint not null check (listing_id>0),
+  price numeric not null check (price>=0 and price<'Infinity'::numeric),
+  currency text not null check (currency='PLN'),
+  status text not null check (status in ('active','hidden','reserved','draft','under_review','sold','unknown')),
+  primary key(job_id,listing_id)
+);
+
 alter table public.hq_vg2_scopes enable row level security;
 alter table public.hq_vg2_jobs enable row level security;
 alter table public.hq_vg2_requests enable row level security;
+alter table public.hq_vg2_snapshots enable row level security;
+alter table public.hq_vg2_snapshot_items enable row level security;
 -- No browser policies: owner-authenticated Edge will eventually expose only
 -- a redacted projection. Trusted service-role only, never on a client.
 revoke all on public.hq_vg2_scopes,public.hq_vg2_jobs,public.hq_vg2_requests from public,anon,authenticated;
 grant select,insert,update on public.hq_vg2_scopes,public.hq_vg2_jobs,public.hq_vg2_requests to service_role;
+revoke all on public.hq_vg2_snapshots,public.hq_vg2_snapshot_items from public,anon,authenticated;
+grant select,insert on public.hq_vg2_snapshots,public.hq_vg2_snapshot_items to service_role;
 
 -- All transitions acquire the same scope row first. No remote request while
 -- DB transaction is open. Unique indexes are additional integrity fences.
@@ -99,8 +119,8 @@ begin
   return jsonb_build_object('id',j.id,'scope',j.scope,'capability',j.capability,'work_key',j.work_key,'token',j.token,'attempt',j.attempts,'expires_at',j.expires_at);
 end $$;
 
--- Contract-only completion; BEFORE live enablement, atomically stage a
--- validated payload inside this same fenced transaction. No data persisted here.
+-- Wardrobe success requires atomic staging through hq_vg2_stage_wardrobe.
+-- Other capabilities still require their own staging contracts before live use.
 create function public.hq_vg2_finish(p_scope text,p_job uuid,p_token uuid,p_http_status integer,p_valid_complete_read boolean default false,p_retry_after integer default null)
 returns boolean language plpgsql security invoker set search_path = '' as $$
 declare s public.hq_vg2_scopes%rowtype; j public.hq_vg2_jobs%rowtype; t timestamptz;
@@ -115,6 +135,7 @@ begin
     when p_http_status=429 then 'rate_limited' when p_http_status is null or p_http_status between 500 and 599 then 'temporary_error'
     when p_http_status between 200 and 299 and p_valid_complete_read is true then 'healthy' else 'invalid_response' end;
   if h='healthy' then
+    if j.capability='my_items' and not exists(select 1 from public.hq_vg2_snapshots where job_id=j.id) then return false; end if;
     update public.hq_vg2_jobs set state='done',error=null,token=null,expires_at=null where id=j.id;
     update public.hq_vg2_scopes set health=h,last_success=t where scope=p_scope;
     return true;
@@ -128,6 +149,39 @@ begin
   return true;
 end $$;
 
+-- Input is normalized by an authorized worker that already verified every
+-- page, account and count. We repeat safety checks at the DB boundary.
+-- Not yet a production projection or DEN update. Trusted worker only.
+create function public.hq_vg2_stage_wardrobe(p_scope text,p_job uuid,p_token uuid,p_seller bigint,p_captured timestamptz,p_count integer,p_items jsonb)
+returns boolean language plpgsql security invoker set search_path = '' as $$
+declare s public.hq_vg2_scopes%rowtype; j public.hq_vg2_jobs%rowtype; t timestamptz; elem jsonb;
+begin
+  select * into s from public.hq_vg2_scopes where scope=p_scope for update;
+  if not found or s.blocked then return false; end if;
+  t:=clock_timestamp();
+  select * into j from public.hq_vg2_jobs where id=p_job and scope=p_scope and capability='my_items' and state='running' and token=p_token and expires_at>t;
+  if not found then return false; end if;
+  if p_seller is null or p_seller<=0 or p_captured is null or p_captured>t+interval '1 minute' or p_count is null or p_count<0 or p_count>10000 or jsonb_typeof(p_items) is distinct from 'array' then
+    raise exception 'invalid staged wardrobe envelope';
+  end if;
+  if jsonb_array_length(p_items)<>p_count then raise exception 'incomplete staged wardrobe'; end if;
+  insert into public.hq_vg2_snapshots(job_id,seller_id,captured_at,item_count) values(p_job,p_seller,p_captured,p_count);
+  for elem in select value from jsonb_array_elements(p_items) loop
+    if jsonb_typeof(elem) is distinct from 'object' or jsonb_typeof(elem->'id') is distinct from 'number' or
+       jsonb_typeof(elem->'seller_id') is distinct from 'number' or (elem->>'seller_id')::numeric is distinct from p_seller::numeric or
+       (elem->>'id') !~ '^[0-9]+$' or jsonb_typeof(elem->'price') is distinct from 'string' or
+       (elem->>'price') !~ '^[0-9]+(\.[0-9]{1,2})?$' or elem->>'currency' is distinct from 'PLN' or elem->>'status' is null then
+      raise exception 'invalid normalized listing';
+    end if;
+    insert into public.hq_vg2_snapshot_items(job_id,listing_id,price,currency,status)
+      values(p_job,(elem->>'id')::bigint,(elem->>'price')::numeric,elem->>'currency',elem->>'status');
+  end loop;
+  if not public.hq_vg2_finish(p_scope,p_job,p_token,200,true,null) then raise exception 'stale staging lease'; end if;
+  return true;
+end $$;
+
 revoke all on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) from public,anon,authenticated;
 grant execute on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) to service_role;
+revoke all on function public.hq_vg2_stage_wardrobe(text,uuid,uuid,bigint,timestamptz,integer,jsonb) from public,anon,authenticated;
+grant execute on function public.hq_vg2_stage_wardrobe(text,uuid,uuid,bigint,timestamptz,integer,jsonb) to service_role;
 commit;
