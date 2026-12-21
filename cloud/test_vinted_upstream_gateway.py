@@ -294,5 +294,32 @@ class AdapterTest(Base):
             again.raise_for_status()
 
 
+
+class BuyerTest(Base):
+    def test_purchase_reads_use_gateway_session_and_legacy_endpoints(self):
+        import os
+        from purchase_photo_gateway import GatewayBuyer
+        fake = self.network(reply(200, {'user': {'id': USER}}),
+                            reply(200, {'my_orders': [{'transaction_id': 10, 'conversation_id': 77}]}),
+                            reply(200, {'conversation': {'transaction': {'id': 10, 'item_ids': [5]}}}))
+        with mock.patch.dict(os.environ, {'VINTED_GATEWAY_SESSION_SEED': seed(), 'VINTED_USER_ID': str(USER)}, clear=False):
+            os.environ.pop('SUPABASE_URL', None)
+            buyer = GatewayBuyer.from_env()
+        self.assertEqual(buyer.orders()[0]['transaction_id'], 10)
+        self.assertEqual(buyer.transaction(77)['id'], 10)
+        self.assertEqual([c[1] for c in fake.calls], ['https://www.vinted.pl/api/v2/users/current',
+            'https://api.vinted.pl/escrow-orders/api/v2/current-user/escrow-orders', 'https://www.vinted.pl/api/v2/conversations/77'])
+        self.assertEqual(buyer.cookie_header(), '')
+
+    def test_wrong_account_is_refused(self):
+        import os
+        from purchase_photo_gateway import GatewayBuyer
+        self.network(reply(200, {'user': {'id': 1}}))
+        with mock.patch.dict(os.environ, {'VINTED_GATEWAY_SESSION_SEED': seed(), 'VINTED_USER_ID': str(USER)}):
+            os.environ.pop('SUPABASE_URL', None)
+            with self.assertRaises(RuntimeError):
+                GatewayBuyer.from_env()
+
+
 if __name__ == '__main__':
     unittest.main()

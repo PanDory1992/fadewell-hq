@@ -55,12 +55,13 @@ class GatewayResponse:
 class GatewayHTTP:
     """Drop-in for ``requests.Session``/``cloudscraper`` in read-only collectors."""
 
-    def __init__(self, gateway: Gateway):
+    def __init__(self, gateway: Gateway, pass_headers: frozenset = frozenset()):
         self.gateway = gateway
+        self.pass_headers = PASS_HEADERS | {h.lower() for h in pass_headers}
 
     def get(self, url: str, params: Optional[dict] = None, headers: Optional[dict] = None, timeout: Any = None,
             **_: Any) -> GatewayResponse:
-        passed = {k: v for k, v in (headers or {}).items() if k.lower() in PASS_HEADERS} or None
+        passed = {k: v for k, v in (headers or {}).items() if k.lower() in self.pass_headers} or None
         try:
             r = self.gateway.client.http.request('GET', url, params=params, headers=passed)
         except GatewayStop as exc:
