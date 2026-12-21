@@ -8,6 +8,7 @@ from pathlib import Path
 import cloudscraper
 import requests
 from listing_resolver import best_match
+from vinted_transport import vinted_session
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPE = json.loads((ROOT / "operational_scope.json").read_text(encoding="utf-8"))
@@ -18,6 +19,14 @@ COLLECTOR_MODE = os.environ.get("COLLECTOR_MODE", "manual").lower()
 COLLECTOR_SOURCE = os.environ.get("COLLECTOR_SOURCE", "GITHUB_MANUAL")
 DB_HEADERS = {"apikey": SERVICE_KEY, "Authorization": f"Bearer {SERVICE_KEY}"}
 ACTIVE_VINTED_IDS = []
+_SESSION = None
+
+def shared_session():
+    """One Vinted session per collector run (one guard, one request budget)."""
+    global _SESSION
+    if _SESSION is None:
+        _SESSION = vinted_session(budget=int(os.environ.get("HQ_VG2_BUDGET") or "30"))
+    return _SESSION
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*", "Accept-Language": "pl-PL,pl;q=0.9,en;q=0.7",
@@ -69,7 +78,7 @@ def fetch_items(session=None, max_passes=4):
     that was actually read instead of blocking the whole collector on an
     expected-count comparison with an earlier snapshot.
     """
-    session = session or cloudscraper.create_scraper()
+    session = session or shared_session()
     session.get("https://www.vinted.pl", headers=HEADERS, timeout=30)
     combined = {}; advertised_total = None; pass_sizes = []
     for attempt in range(1, max_passes + 1):
@@ -161,7 +170,7 @@ def fetch_new_listing_description(vinted_id):
     # blocked or temporarily unavailable. A missing description must therefore
     # lower matching evidence, never discard the whole observation cycle.
     try:
-        session = cloudscraper.create_scraper()
+        session = shared_session()
         response = session.get(f"https://www.vinted.pl/items/{vinted_id}", headers={**HEADERS, "Accept":"text/html,application/xhtml+xml"}, timeout=30)
         response.raise_for_status()
         match = re.search(r'<meta name="description" content="([^"]*)"', response.text, re.I)

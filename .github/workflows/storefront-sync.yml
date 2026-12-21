@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - run: pip install --disable-pip-version-check cloudscraper requests
+      - run: pip install --disable-pip-version-check cloudscraper requests -r cloud/gateway_v2_test_deps/requirements-upstream.txt
       - name: Refresh HQ and public pairs from Vinted
         id: refresh
         continue-on-error: true
@@ -28,6 +28,8 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           VINTED_USER_ID: '271911480'
           STOREFRONT_ARCHIVE_SOLD_SINCE: '2026-08-01'
+          # Gateway v2 transport; repository variable VINTED_TRANSPORT=legacy rolls back.
+          VINTED_TRANSPORT: ${{ vars.VINTED_TRANSPORT || 'gateway' }}
         run: |
           for attempt in 1 2 3; do
             python cloud/storefront_live_sync.py && exit 0

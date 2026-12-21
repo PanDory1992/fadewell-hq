@@ -16,6 +16,7 @@ from storefront_sync import (
     upsert_storefront_catalog_observations, upsert_storefront_records,
 )
 from vinted_snapshot_sync import HEADERS, fetch_items, rec_listing_ids
+from vinted_transport import vinted_session
 
 SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
 SERVICE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
@@ -111,7 +112,7 @@ def detail_candidates(catalog_items, existing, *, slot=None, shards=DETAIL_REFRE
 
 
 def main():
-    session = cloudscraper.create_scraper()
+    session = vinted_session(budget=int(os.environ.get('HQ_VG2_BUDGET') or '80'))
     session.get("https://www.vinted.pl", headers=HEADERS, timeout=30)
     rec_ids = rec_listing_ids()
     catalog_items = [item for item in fetch_items(session=session)

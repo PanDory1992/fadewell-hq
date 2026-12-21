@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - manual
+          - scheduled
           - watchdog
           - degraded
           - gateway-upstream-identity
@@ -25,7 +26,7 @@ concurrency:
 
 jobs:
   snapshot:
-    if: ${{ github.ref_name == 'main' && (inputs.mode == 'manual' || inputs.mode == 'watchdog' || inputs.mode == 'degraded') }}
+    if: ${{ github.ref_name == 'main' && (inputs.mode == 'manual' || inputs.mode == 'scheduled' || inputs.mode == 'watchdog' || inputs.mode == 'degraded') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -33,7 +34,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - run: pip install --disable-pip-version-check cloudscraper requests
+      - run: pip install --disable-pip-version-check cloudscraper requests -r cloud/gateway_v2_test_deps/requirements-upstream.txt
       - name: Check freshness and run the fallback only when needed
         id: collect
         continue-on-error: ${{ inputs.mode != 'manual' }}
@@ -41,8 +42,10 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           VINTED_USER_ID: '271911480'
-          COLLECTOR_MODE: ${{ inputs.mode == 'watchdog' && 'watchdog' || 'manual' }}
-          COLLECTOR_SOURCE: ${{ inputs.mode == 'watchdog' && 'GITHUB_FALLBACK' || inputs.mode == 'degraded' && 'GITHUB_DEGRADED' || 'GITHUB_MANUAL' }}
+          COLLECTOR_MODE: ${{ inputs.mode == 'watchdog' && 'watchdog' || inputs.mode == 'scheduled' && 'scheduled' || 'manual' }}
+          COLLECTOR_SOURCE: ${{ inputs.mode == 'watchdog' && 'GITHUB_FALLBACK' || inputs.mode == 'degraded' && 'GITHUB_DEGRADED' || inputs.mode == 'scheduled' && 'GITHUB_GATEWAY_HOURLY' || 'GITHUB_MANUAL' }}
+          # Gateway v2 transport; repository variable VINTED_TRANSPORT=legacy rolls back.
+          VINTED_TRANSPORT: ${{ vars.VINTED_TRANSPORT || 'gateway' }}
         run: |
           for attempt in 1 2 3; do
             python cloud/vinted_snapshot_sync.py && exit 0
