@@ -15,6 +15,8 @@ try{
   window.document.querySelector('[data-event=success]').click();assert.equal($('health').textContent,'Poprawny');
   window.document.querySelector('[data-event="403"]').click();
   window.document.querySelector('[data-event=success]').click();assert.equal($('health').textContent,'403 · blokada');
+  window.document.querySelector('[data-event=reset]').click();
+  window.document.querySelector('[data-event="401"]').click();assert.equal($('health').textContent,'401 - wymagana autoryzacja');
   window.document.querySelector('[data-section="API Explorer"]').click();assert.equal($('cards').children.length,60);
   $('search').value='checkout_pay';$('search').dispatchEvent(new window.Event('input'));assert.equal($('cards').children.length,1);
   $('cards').children[0].click();$('preview').click();assert.equal(JSON.parse($('result').textContent).executed,false);
