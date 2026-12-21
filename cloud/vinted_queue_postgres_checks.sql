@@ -6,7 +6,7 @@ declare j uuid; second uuid; claim jsonb; accepted boolean;
 begin
   if has_table_privilege('anon','public.hq_vg2_jobs','SELECT') or
      has_table_privilege('authenticated','public.hq_vg2_jobs','SELECT') or
-     has_function_privilege('authenticated','public.hq_vg2_claim(text,integer,text)','EXECUTE') or
+     has_function_privilege('authenticated','public.hq_vg2_claim(text,integer,text,text)','EXECUTE') or
      has_function_privilege('authenticated','public.hq_vg2_permit_read(text,uuid,uuid,integer)','EXECUTE') then
     raise exception 'unexpected public grant';
   end if;
