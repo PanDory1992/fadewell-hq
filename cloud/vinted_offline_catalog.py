@@ -48,3 +48,21 @@ class OfflineCatalog:
     def seller_items(self,seller_id):
         if type(seller_id) is not int or seller_id<=0:raise ValueError('invalid seller id')
         return OfflineResult(tuple(x for x in self.records if x.seller_id==seller_id))
+
+def from_hq_rows(rows,*,seller_id,owner_verified):
+    """Read-model adapter for authorized HQ listing observations, no DB writes.
+
+    Caller must supply the account-scoped visible rows via canonical HQ, not
+    stale ledger snapshots. Preserve source observation timestamps verbatim.
+    """
+    if owner_verified is not True:raise PermissionError('HQ owner authorization required')
+    if type(seller_id) is not int or seller_id<=0:raise ValueError('invalid account scope')
+    out=[]
+    for row in rows:
+        if not isinstance(row,dict) or row.get('visible') is not True:raise ValueError('visible observation required')
+        try:
+            raw_id=row['vinted_item_id'];raw_price=row['price_pln'];raw_at=row['captured_at']
+            if not isinstance(raw_id,str) or not raw_id.isascii() or not raw_id.isdigit() or not isinstance(raw_price,(str,int,Decimal)) or type(raw_price) is bool or not isinstance(raw_at,str):raise ValueError('invalid observation')
+            out.append(Observation(int(raw_id),seller_id,row['title'],Decimal(raw_price),'PLN',datetime.fromisoformat(raw_at)))
+        except (KeyError,ArithmeticError,TypeError,ValueError):raise ValueError('invalid HQ observation') from None
+    return OfflineCatalog(out)
