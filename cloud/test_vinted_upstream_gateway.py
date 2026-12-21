@@ -160,6 +160,15 @@ class IdentityTest(Base):
         self.assertEqual(fake.calls[1][:2], ('POST', 'https://www.vinted.pl/web/api/auth/refresh'))
         self.assertEqual(gw.unseal(self.sealed.read_bytes(), s).cookies['refresh_token_web'], new_refresh)
 
+    def test_forced_refresh_rotates_and_seals(self):
+        s = seed()
+        new_refresh = jwt(exp_in=86400 * 7, iat=8888)
+        self.network(reply(200, {}, {'access_token_web': jwt(), 'refresh_token_web': new_refresh}), reply(200, {'user': {'id': USER}}))
+        code, report = ident.run(self.env(s, HQ_VG2_FORCE_REFRESH='true'))
+        self.assertEqual((code, report['forced_refresh_ok'], report['refreshes']), (0, True, 1))
+        self.assertEqual(gw.unseal(self.sealed.read_bytes(), s).cookies['refresh_token_web'], new_refresh)
+        self.assertNotIn(new_refresh, json.dumps(report))
+
     def test_browser_shared_session_is_never_refreshed(self):
         fake = self.network(reply(401, {'code': 100}))
         code, report = ident.run(self.env(seed(source='firefox')))

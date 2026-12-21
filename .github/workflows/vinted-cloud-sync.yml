@@ -13,6 +13,7 @@ on:
           - watchdog
           - degraded
           - gateway-upstream-identity
+          - gateway-upstream-refresh
 
 permissions:
   contents: read
@@ -55,7 +56,7 @@ jobs:
     # Gateway v2 test branch only. One identity read through the pinned
     # figurophobia/vinted-mcp client. Single session writer: the concurrency
     # group above; rotated tokens are sealed and carried in the Actions cache.
-    if: ${{ github.ref_name == 'codex/vinted-gateway-v2-foundation-20261221' && inputs.mode == 'gateway-upstream-identity' }}
+    if: ${{ github.ref_name == 'codex/vinted-gateway-v2-foundation-20261221' && (inputs.mode == 'gateway-upstream-identity' || inputs.mode == 'gateway-upstream-refresh') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -76,6 +77,7 @@ jobs:
           VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
           HQ_VG2_SESSION_FILE: ../.vinted-gateway-session.enc
           HQ_VG2_SEED_DEDICATED: ${{ vars.VINTED_GATEWAY_SEED_DEDICATED }}
+          HQ_VG2_FORCE_REFRESH: ${{ inputs.mode == 'gateway-upstream-refresh' }}
           VINTED_USER_ID: '271911480'
         run: python vinted_upstream_identity.py
       - uses: actions/cache/save@v4

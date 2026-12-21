@@ -45,6 +45,14 @@ def run(env: dict) -> tuple[int, dict]:
     report.update(seed_source=gateway.state.source, state_origin=gateway.state.origin)
     outcome = 'unexpected_status'
     status = None
+    if env.get('HQ_VG2_FORCE_REFRESH') == 'true':
+        try:
+            report['forced_refresh_ok'] = gateway.client.refresh()
+        except GatewayStop as exc:
+            report['forced_refresh_ok'] = False
+            report['forced_refresh_stop'] = exc.reason
+        if not report['forced_refresh_ok']:
+            report['forced_refresh_rejected'] = gateway.client.last_refresh_rejected
     try:
         response = gateway.client.get('core', '/users/current')
     except GatewayStop as exc:
