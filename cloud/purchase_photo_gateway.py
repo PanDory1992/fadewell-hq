@@ -22,6 +22,23 @@ from vinted_upstream_gateway import ConfigError, Gateway, SupabaseStore, build
 API_HEADERS = {"Accept": "application/json, text/plain, */*", "Platform": "web", "x-next-app": "marketplace-web"}
 
 
+def upstream_page_photos(page: str, listing_id) -> list:
+    """Product photos via upstream's item-page parser (vinted_mcp.models), max 3, CDN hosts only."""
+    from vinted_mcp.models import item_details_from_page
+    try:
+        details = item_details_from_page(page, int(listing_id))
+    except Exception:
+        return []
+    urls = []
+    for url in details.get("photos") or []:
+        host = urlparse(url or "").hostname or ""
+        if url and url.startswith("https://") and re.fullmatch(r"images\d*\.vinted\.net", host) and url not in urls:
+            urls.append(url)
+        if len(urls) == 3:
+            break
+    return urls
+
+
 def normalize_transaction(tx: dict) -> dict:
     """Give the capture code the fields it reads: id, item_ids, item_photo."""
     result = dict(tx)
@@ -132,7 +149,10 @@ class GatewayBuyer:
             return "", []
         response.raise_for_status()
         page = response.text
-        return listing_title(page), first_product_photos(page)
+        photos = first_product_photos(page)
+        if not photos:
+            photos = upstream_page_photos(page, listing_id)
+        return listing_title(page), photos
 
     def photo(self, url):
         parsed = urlparse(url)
