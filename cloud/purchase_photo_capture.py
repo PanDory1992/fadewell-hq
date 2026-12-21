@@ -61,7 +61,7 @@ def load_session_cookie():
 
 
 def save_session_cookie(cookie_header):
-    if not SESSION_FILE:
+    if not SESSION_FILE or not cookie_header:
         return
     target = Path(SESSION_FILE)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -390,6 +390,18 @@ def report_vinted_dependency_denial(error, jobs, phase):
     return True
 
 
+def buyer_session():
+    """Gateway account session by default in production; legacy cloudscraper for rollback."""
+    force = os.environ.get("VINTED_FORCE_REFRESH") == "true"
+    if (os.environ.get("VINTED_TRANSPORT") or "legacy").strip().lower() == "gateway":
+        from purchase_photo_gateway import GatewayBuyer
+        print("Vinted transport: gateway (figurophobia/vinted-mcp, shared account session)")
+        return GatewayBuyer.from_env(force_refresh=force)
+    if not COOKIE:
+        raise RuntimeError("Vinted buyer session is not configured")
+    return Vinted(load_session_cookie(), force_refresh=force)
+
+
 def main():
     if not HQ_URL or not HQ_KEY:
         raise RuntimeError("HQ service credentials are not configured")
@@ -398,9 +410,7 @@ def main():
     if probe_transaction_id:
         if not re.fullmatch(r"\d+", probe_transaction_id):
             raise ValueError("Probe transaction ID must be numeric")
-        if not COOKIE:
-            raise RuntimeError("Vinted buyer session is not configured")
-        vinted = Vinted(load_session_cookie(), force_refresh=os.environ.get("VINTED_FORCE_REFRESH") == "true")
+        vinted = buyer_session()
         save_session_cookie(vinted.cookie_header())
         matches = [row for row in vinted.orders() if str(row.get("transaction_id") or row.get("transactionId")) == probe_transaction_id]
         if len(matches) != 1:
@@ -415,7 +425,11 @@ def main():
         for listing_id in ids:
             _, urls = vinted.listing(listing_id)
             counts.append(len(urls))
-        print(f"Vinted buyer access confirmed: {len(ids)} listing(s), photo counts {counts}")
+        fallback = bool((transaction.get("item_photo") or {}).get("full_size_url"))
+        print(f"Vinted buyer access confirmed: {len(ids)} listing(s), photo counts {counts}, transaction photo fallback {fallback}")
+        if not fallback and not any(counts):
+            print(f"Transaction keys (no values): {sorted(transaction)[:40]}")
+            print(f"Listing page status: {getattr(vinted, 'last_listing_status', 'n/a')}; order row keys: {sorted(matches[0])[:40]}")
         return
     replay_receipt_id = os.environ.get("VINTED_REPLAY_RECEIPT_ID", "").strip()
     if replay_receipt_id:
@@ -425,11 +439,9 @@ def main():
     if not jobs and not refresh_only:
         print("No pending purchase-photo jobs")
         return
-    if not COOKIE:
-        raise RuntimeError("Vinted buyer session is not configured")
     phase = "buyer session check"
     try:
-        vinted = Vinted(load_session_cookie(), force_refresh=os.environ.get("VINTED_FORCE_REFRESH") == "true")
+        vinted = buyer_session()
         save_session_cookie(vinted.cookie_header())
         if not jobs:
             print("Vinted buyer session checked and preserved")

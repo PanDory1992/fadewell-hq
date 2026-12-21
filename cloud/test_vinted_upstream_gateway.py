@@ -1,0 +1,329 @@
+"""Offline tests for the upstream-backed Gateway transport. No network.
+
+The pinned upstream client runs for real; only curl_cffi's Session.request is
+replaced by a scripted fake, so headers, refresh and replay logic are upstream's.
+"""
+import base64
+import json
+import tempfile
+import time
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+from curl_cffi import requests as cffi
+from vinted_mcp import http as up_http
+
+import vinted_upstream_gateway as gw
+import vinted_upstream_identity as ident
+from vinted_read_adapter import ReadFailed, collect
+from vinted_upstream_sources import UpstreamPurchaseSource, UpstreamWardrobeSource
+from vinted_photo_contract import Receipt
+from vinted_purchase_read import single_photo_plan
+
+USER = 271911480
+
+
+def jwt(sub=USER, exp_in=3600, iat=None):
+    now = int(time.time())
+    payload = {'exp': now + exp_in, 'iat': iat if iat is not None else now}
+    if sub is not None:
+        payload['sub'] = str(sub)
+    enc = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip('=')
+    return f'eyJhbGciOiJIUzI1NiJ9.{enc}.c2ln'
+
+
+def seed(source='wizard', access=None, refresh=None, domain='pl'):
+    return json.dumps({'domain': domain, 'source': source, 'cookies': {
+        'access_token_web': access or jwt(), 'refresh_token_web': refresh or jwt(exp_in=86400 * 7, iat=1000),
+        'anon_id': 'anon-1', 'unrelated': 'x'}})
+
+
+class Fake:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def __call__(self, session, method, url, **kwargs):
+        self.calls.append((method, url, kwargs.get('params')))
+        status, body, cookies, headers = self.responses.pop(0)
+        text = body if isinstance(body, str) else json.dumps(body)
+        ctype = 'text/html' if isinstance(body, str) else 'application/json'
+        return mock.Mock(status_code=status, text=text, headers={'content-type': ctype, **(headers or {})},
+                         cookies=cookies or {})
+
+
+def reply(status, body, cookies=None, headers=None):
+    return (status, body, cookies, headers)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.sealed = Path(self.tmp.name) / 'state.enc'
+        patcher = mock.patch.object(up_http, '_pace', lambda: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def network(self, *responses):
+        fake = Fake(*responses)
+        patcher = mock.patch.object(cffi.Session, 'request', autospec=True, side_effect=fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return fake
+
+
+class SeedAndSealTest(Base):
+    def test_upstream_session_json_and_cookie_export_are_accepted(self):
+        state = gw.parse_seed(seed())
+        self.assertEqual(state.source, 'wizard')
+        self.assertNotIn('unrelated', state.cookies)
+        export = json.dumps([{'name': 'access_token_web', 'value': jwt(), 'domain': '.vinted.pl'},
+                             {'name': 'refresh_token_web', 'value': jwt(), 'domain': '.vinted.pl'}])
+        self.assertEqual(gw.parse_seed(export).source, 'cookies')
+
+    def test_bad_seeds_fail_without_network(self):
+        cases = {'': 'seed_missing', seed(domain='es'): 'seed_wrong_domain', '{"cookies":{"x":"1"}}':
+                 'seed_has_no_session_cookies', seed(access=jwt(sub=None), refresh=jwt(sub=None)): 'seed_is_anonymous'}
+        for text, reason in cases.items():
+            with self.subTest(reason=reason), self.assertRaises(gw.ConfigError) as ctx:
+                gw.parse_seed(text)
+            self.assertEqual(str(ctx.exception), reason)
+
+    def test_seal_belongs_to_its_seed_and_newest_tokens_win(self):
+        s = seed()
+        state = gw.parse_seed(s)
+        state.cookies['refresh_token_web'] = jwt(iat=5000)
+        gw.write_sealed(self.sealed, state, s)
+        self.assertEqual(gw.choose_state(s, self.sealed).origin, 'sealed')
+        self.assertIsNone(gw.unseal(self.sealed.read_bytes(), seed(refresh=jwt(iat=9000))))
+        relogin = seed(refresh=jwt(iat=9000))
+        self.assertEqual(gw.choose_state(relogin, self.sealed).origin, 'seed')
+        self.assertNotIn(b'refresh_token_web', self.sealed.read_bytes())
+
+
+class GuardTest(Base):
+    def test_writes_foreign_hosts_and_budget_never_reach_network(self):
+        fake = self.network(reply(200, {'user': {'id': USER}}))
+        g = gw.build(seed(), self.sealed, budget=1)
+        for call, reason in ((lambda: g.client.send('POST', 'core', '/items', {}), 'write_blocked'),
+                             (lambda: g.client.get('https://example.com', '/x'), 'host_not_allowed')):
+            with self.subTest(reason=reason), self.assertRaises(gw.GatewayStop) as ctx:
+                call()
+            self.assertEqual(ctx.exception.reason, reason)
+        g.client.get('core', '/users/current')
+        with self.assertRaises(gw.GatewayStop) as ctx:
+            g.client.get('core', '/users/current')
+        self.assertEqual(ctx.exception.reason, 'budget_exhausted')
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_anti_bot_403_latches_and_is_not_retried(self):
+        fake = self.network(reply(403, '<html>blocked</html>'))
+        g = gw.build(seed(), self.sealed)
+        self.assertTrue(g.client.get('core', '/users/current').blocked)
+        with self.assertRaises(gw.GatewayStop) as ctx:
+            g.client.get('core', '/users/current')
+        self.assertEqual(ctx.exception.reason, 'denied_latched')
+        self.assertEqual(len(fake.calls), 1)
+
+
+class IdentityTest(Base):
+    def env(self, s=None, **extra):
+        return {'HQ_VG2_UPSTREAM_ENABLED': 'true', 'VINTED_USER_ID': str(USER), 'VINTED_GATEWAY_SESSION_SEED': s or seed(),
+                'HQ_VG2_SESSION_FILE': str(self.sealed), **extra}
+
+    def test_disabled_or_unconfigured_makes_no_request(self):
+        fake = self.network()
+        self.assertEqual(ident.run({})[0], 2)
+        self.assertEqual(ident.run(self.env(s='nothing'))[1]['outcome'], 'config_error')
+        self.assertEqual(fake.calls, [])
+
+    def test_verified_identity_report_is_redacted(self):
+        s = seed()
+        fake = self.network(reply(200, {'user': {'id': USER, 'login': 'secret-login', 'email': 'x@y'}}))
+        code, report = ident.run(self.env(s))
+        self.assertEqual((code, report['outcome'], report['attempts']), (0, 'verified', 1))
+        self.assertEqual(fake.calls[0][1], 'https://www.vinted.pl/api/v2/users/current')
+        text = json.dumps(report)
+        for secret in ('secret-login', 'x@y', json.loads(s)['cookies']['refresh_token_web']):
+            self.assertNotIn(secret, text)
+
+    def test_expired_access_refreshes_once_and_seals_rotated_tokens(self):
+        s = seed()
+        new_refresh = jwt(exp_in=86400 * 7, iat=7777)
+        fake = self.network(reply(401, {'code': 100}), reply(200, {}, {'access_token_web': jwt(), 'refresh_token_web': new_refresh}),
+                            reply(200, {'user': {'id': USER}}))
+        code, report = ident.run(self.env(s))
+        self.assertEqual((code, report['refreshes']), (0, 1))
+        self.assertEqual(fake.calls[1][:2], ('POST', 'https://www.vinted.pl/web/api/auth/refresh'))
+        self.assertEqual(gw.unseal(self.sealed.read_bytes(), s).cookies['refresh_token_web'], new_refresh)
+
+    def test_forced_refresh_rotates_and_seals(self):
+        s = seed()
+        new_refresh = jwt(exp_in=86400 * 7, iat=8888)
+        self.network(reply(200, {}, {'access_token_web': jwt(), 'refresh_token_web': new_refresh}), reply(200, {'user': {'id': USER}}))
+        code, report = ident.run(self.env(s, HQ_VG2_FORCE_REFRESH='true'))
+        self.assertEqual((code, report['forced_refresh_ok'], report['refreshes']), (0, True, 1))
+        self.assertEqual(gw.unseal(self.sealed.read_bytes(), s).cookies['refresh_token_web'], new_refresh)
+        self.assertNotIn(new_refresh, json.dumps(report))
+
+    def test_browser_shared_session_is_never_refreshed(self):
+        fake = self.network(reply(401, {'code': 100}))
+        code, report = ident.run(self.env(seed(source='firefox')))
+        self.assertEqual((code, report['outcome'], len(fake.calls)), (1, 'session_expired_shared_browser_source', 1))
+
+    def test_declared_dedicated_cookie_export_may_refresh(self):
+        fake = self.network(reply(401, {}), reply(200, {}, {'access_token_web': jwt()}), reply(200, {'user': {'id': USER}}))
+        code, report = ident.run(self.env(seed(source='cookies'), HQ_VG2_SEED_DEDICATED='true'))
+        self.assertEqual((code, report['refreshes'], len(fake.calls)), (0, 1, 3))
+
+    def test_rejected_refresh_requires_new_upstream_login(self):
+        self.network(reply(401, {}), reply(401, {}))
+        self.assertEqual(ident.run(self.env())[1]['outcome'], 'session_revoked_relogin_required')
+
+    def test_denial_is_reported_without_retry(self):
+        fake = self.network(reply(403, '<html>cf</html>'))
+        self.assertEqual(ident.run(self.env())[1]['outcome'], 'access_denied')
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_wrong_account_is_not_verified(self):
+        self.network(reply(200, {'user': {'id': 1}}))
+        self.assertEqual(ident.run(self.env())[1]['outcome'], 'identity_mismatch')
+
+
+class WardrobeTest(Base):
+    def item(self, i):
+        return {'id': i, 'user_id': USER, 'price': {'amount': '120.0', 'currency_code': 'PLN'}, 'title': f'Levi {i}',
+                'is_closed': False, 'is_draft': False, 'is_hidden': False, 'is_reserved': False, 'is_processing': False}
+
+    def test_upstream_pages_feed_existing_collect_contract(self):
+        page = lambda n, items: reply(200, {'items': items, 'pagination': {'total_pages': 2, 'total_entries': 3, 'time': 123}})
+        fake = self.network(page(1, [self.item(1), self.item(2)]), page(2, [self.item(3)]))
+        g = gw.build(seed(), self.sealed)
+        snap = collect(UpstreamWardrobeSource(g), USER, datetime.now(timezone.utc))
+        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(fake.calls[1][2]['time'], 123)
+        self.assertTrue(all('/wardrobe/271911480/items' in c[1] for c in fake.calls))
+        self.assertTrue(snap)
+
+    def test_denial_mid_snapshot_fails_closed(self):
+        ok = reply(200, {'items': [self.item(1)], 'pagination': {'total_pages': 2, 'total_entries': 2}})
+        self.network(ok, reply(403, '<html>no</html>'))
+        g = gw.build(seed(), self.sealed)
+        with self.assertRaises(ReadFailed) as ctx:
+            collect(UpstreamWardrobeSource(g), USER, datetime.now(timezone.utc))
+        self.assertEqual(ctx.exception.status, 403)
+
+
+
+class PurchaseTest(Base):
+    def test_transaction_read_feeds_photo_plan(self):
+        tx = {'id': 10, 'buyer_id': USER, 'item_ids': [5], 'item_photo': {'full_size_url': 'https://images1.vinted.net/x.jpg'}}
+        fake = self.network(reply(200, {'transaction': tx}))
+        g = gw.build(seed(), self.sealed)
+        plan = single_photo_plan(UpstreamPurchaseSource(g).transaction(10), Receipt('10', ('DEN-1',), ('x',)),
+                                 expected_buyer=USER)
+        self.assertEqual(fake.calls[0][:2], ('GET', 'https://www.vinted.pl/api/v2/transactions/10'))
+        self.assertEqual(plan[0].den_id, 'DEN-1')
+
+
+
+class FakeStore:
+    def __init__(self, blob=None, fail=False):
+        self.blob, self.iat, self.fail, self.saves = blob, 0, fail, 0
+
+    def load(self):
+        return self.blob
+
+    def save(self, blob, iat):
+        if self.fail:
+            raise OSError('session_store_save_failed: test')
+        self.saves += 1
+        if iat >= self.iat:
+            self.blob, self.iat = blob, iat
+        return True
+
+
+class StoreTest(Base):
+    def test_seed_and_file_state_are_carried_into_shared_store(self):
+        s = seed()
+        store = FakeStore()
+        gw.build(s, None, store=store)
+        self.assertEqual(gw.unseal(store.blob, s).origin, 'sealed')
+        newer = gw.parse_seed(s)
+        newer.cookies['refresh_token_web'] = jwt(iat=6000)
+        gw.write_sealed(self.sealed, newer, s)
+        gw.build(s, self.sealed, store=store)
+        self.assertEqual(gw.unseal(store.blob, s).refresh_iat, 6000)
+        self.assertEqual(gw.choose_state(s, None, store).refresh_iat, 6000)
+
+    def test_rotation_reaches_store_and_failure_is_reported(self):
+        s = seed()
+        store = FakeStore()
+        new_refresh = jwt(iat=9999)
+        self.network(reply(200, {}, {'access_token_web': jwt(), 'refresh_token_web': new_refresh}))
+        g = gw.build(s, None, store=store)
+        self.assertTrue(g.client.refresh())
+        self.assertEqual(gw.unseal(store.blob, s).cookies['refresh_token_web'], new_refresh)
+        broken = FakeStore()
+        g2 = gw.build(s, None, store=broken)
+        broken.fail = True
+        g2.client.http.on_unauthorized = None
+        g2.client._persist()
+        self.assertIn('session_store_save_failed', g2.persist_error)
+
+
+class AdapterTest(Base):
+    def test_requests_face_for_legacy_collectors(self):
+        from vinted_gateway_http import GatewayHTTP
+        fake = self.network(reply(200, {'items': []}), reply(403, '<html>x</html>'))
+        http = GatewayHTTP(gw.build_anonymous())
+        r = http.get('https://www.vinted.pl/api/v2/wardrobe/1/items', params={'page': 1},
+                     headers={'User-Agent': 'Mozilla/old', 'Accept': 'application/json'}, timeout=30)
+        self.assertEqual((r.status_code, r.json()), (200, {'items': []}))
+        self.assertEqual(fake.calls[0][2], {'page': 1})
+        blocked = http.get('https://www.vinted.pl/items/5')
+        self.assertEqual(blocked.status_code, 403)
+        again = http.get('https://www.vinted.pl/items/6')
+        self.assertEqual(again.status_code, 403)
+        self.assertEqual(len(fake.calls), 2)
+        import requests
+        with self.assertRaises(requests.HTTPError):
+            again.raise_for_status()
+
+
+
+class BuyerTest(Base):
+    def test_purchase_reads_use_gateway_session_and_legacy_endpoints(self):
+        import os
+        from purchase_photo_gateway import GatewayBuyer
+        fake = self.network(reply(200, {'user': {'id': USER}}),
+                            reply(200, {'my_orders': [{'transaction_id': 10, 'conversation_id': 'uuid-1', 'photo_url': 'https://images1.vinted.net/o.jpg'}]}),
+                            reply(200, {'transaction': {'id': 10, 'item': {'id': 5, 'photo': {'url': 'https://images1.vinted.net/a.jpg'}}}}),
+                            reply(200, {'transaction': {'id': 10, 'item_ids': [5]}}))
+        with mock.patch.dict(os.environ, {'VINTED_GATEWAY_SESSION_SEED': seed(), 'VINTED_USER_ID': str(USER)}, clear=False):
+            os.environ.pop('SUPABASE_URL', None)
+            buyer = GatewayBuyer.from_env()
+        self.assertEqual(buyer.orders()[0]['transaction_id'], 10)
+        tx = buyer.transaction('uuid-1')
+        self.assertEqual((tx['id'], tx['item_ids'], tx['item_photo']['full_size_url']), (10, [5], 'https://images1.vinted.net/a.jpg'))
+        self.assertEqual(buyer.transaction('uuid-1')['item_photo']['full_size_url'], 'https://images1.vinted.net/o.jpg')
+        self.assertEqual([c[1] for c in fake.calls], ['https://www.vinted.pl/api/v2/users/current',
+            'https://api.vinted.pl/escrow-orders/api/v2/current-user/escrow-orders',
+            'https://www.vinted.pl/api/v2/transactions/10', 'https://www.vinted.pl/api/v2/transactions/10'])
+        self.assertEqual(buyer.cookie_header(), '')
+
+    def test_wrong_account_is_refused(self):
+        import os
+        from purchase_photo_gateway import GatewayBuyer
+        self.network(reply(200, {'user': {'id': 1}}))
+        with mock.patch.dict(os.environ, {'VINTED_GATEWAY_SESSION_SEED': seed(), 'VINTED_USER_ID': str(USER)}):
+            os.environ.pop('SUPABASE_URL', None)
+            with self.assertRaises(RuntimeError):
+                GatewayBuyer.from_env()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -2,7 +2,14 @@ const projectUrl = Deno.env.get('SUPABASE_URL')!;
 const cronSecret = Deno.env.get('VINTED_COLLECTOR_CRON_SECRET')!;
 const githubToken = Deno.env.get('GITHUB_WORKFLOW_DISPATCH_TOKEN')!;
 const repository = 'PanDory1992/fadewell-hq';
-const workflows = new Set(['storefront-sync.yml', 'gmail-sync-watchdog.yml']);
+// Allowed workflows and the fixed inputs each one is dispatched with.
+// vinted-cloud-sync.yml: hourly wardrobe collection through Gateway v2
+// (replaces the direct Edge fetch that Vinted answers with 403).
+const workflows = new Map<string, Record<string, string> | null>([
+  ['storefront-sync.yml', null],
+  ['gmail-sync-watchdog.yml', null],
+  ['vinted-cloud-sync.yml', { mode: 'scheduled' }],
+]);
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status,
@@ -40,7 +47,7 @@ Deno.serve(async request => {
         'user-agent': 'fadewell-hq-supabase-scheduler',
         'x-github-api-version': '2022-11-28',
       },
-      body: JSON.stringify({ ref: 'main' }),
+      body: JSON.stringify(workflows.get(workflow) ? { ref: 'main', inputs: workflows.get(workflow) } : { ref: 'main' }),
       signal: AbortSignal.timeout(15_000),
     },
   ).catch(error => new Response(String(error), { status: 599 }));

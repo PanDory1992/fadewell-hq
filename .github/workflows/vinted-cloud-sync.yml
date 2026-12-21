@@ -10,18 +10,23 @@ on:
         type: choice
         options:
           - manual
+          - scheduled
           - watchdog
           - degraded
+          - gateway-upstream-identity
+          - gateway-upstream-refresh
+          - gateway-wardrobe-compare
 
 permissions:
   contents: read
 
 concurrency:
-  group: vinted-live-wardrobe-sync
+  group: ${{ github.ref_name == 'main' && 'vinted-live-wardrobe-sync' || 'vinted-gateway-session' }}
   cancel-in-progress: false
 
 jobs:
   snapshot:
+    if: ${{ github.ref_name == 'main' && (inputs.mode == 'manual' || inputs.mode == 'scheduled' || inputs.mode == 'watchdog' || inputs.mode == 'degraded') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -29,7 +34,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - run: pip install --disable-pip-version-check cloudscraper requests
+      - run: pip install --disable-pip-version-check cloudscraper requests -r cloud/gateway_v2_test_deps/requirements-upstream.txt
       - name: Check freshness and run the fallback only when needed
         id: collect
         continue-on-error: ${{ inputs.mode != 'manual' }}
@@ -37,8 +42,10 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           VINTED_USER_ID: '271911480'
-          COLLECTOR_MODE: ${{ inputs.mode == 'watchdog' && 'watchdog' || 'manual' }}
-          COLLECTOR_SOURCE: ${{ inputs.mode == 'watchdog' && 'GITHUB_FALLBACK' || inputs.mode == 'degraded' && 'GITHUB_DEGRADED' || 'GITHUB_MANUAL' }}
+          COLLECTOR_MODE: ${{ inputs.mode == 'watchdog' && 'watchdog' || inputs.mode == 'scheduled' && 'scheduled' || 'manual' }}
+          COLLECTOR_SOURCE: ${{ inputs.mode == 'watchdog' && 'GITHUB_FALLBACK' || inputs.mode == 'degraded' && 'GITHUB_DEGRADED' || inputs.mode == 'scheduled' && 'GITHUB_GATEWAY_HOURLY' || 'GITHUB_MANUAL' }}
+          # Gateway v2 transport; repository variable VINTED_TRANSPORT=legacy rolls back.
+          VINTED_TRANSPORT: ${{ vars.VINTED_TRANSPORT || 'gateway' }}
         run: |
           for attempt in 1 2 3; do
             python cloud/vinted_snapshot_sync.py && exit 0
@@ -48,3 +55,44 @@ jobs:
       - name: Keep watchdog failure visible without notification spam
         if: ${{ inputs.mode != 'manual' && steps.collect.outcome == 'failure' }}
         run: echo "::warning title=Vinted collector stale::Vinted collection failed after retries. HQ freshness remains the operational alert."
+
+  gateway-branch:
+    # Gateway v2 test branch only, read-only towards HQ. Pinned
+    # figurophobia/vinted-mcp client. One session writer: the concurrency group
+    # above; the sealed session lives in Supabase (hq_vinted_gateway_session).
+    if: ${{ github.ref_name == 'codex/vinted-gateway-v2-foundation-20261221' && startsWith(inputs.mode, 'gateway-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/cache/restore@v4
+        with:
+          path: .vinted-gateway-session.enc
+          key: vinted-gateway-session-${{ github.run_id }}
+          restore-keys: vinted-gateway-session-
+      - run: pip install --disable-pip-version-check -r cloud/gateway_v2_test_deps/requirements-upstream.txt requests cloudscraper
+      - name: Identity through upstream client (no publication)
+        if: ${{ inputs.mode == 'gateway-upstream-identity' || inputs.mode == 'gateway-upstream-refresh' }}
+        working-directory: cloud
+        env:
+          HQ_VG2_UPSTREAM_ENABLED: 'true'
+          VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
+          HQ_VG2_SESSION_FILE: ../.vinted-gateway-session.enc
+          HQ_VG2_SEED_DEDICATED: ${{ vars.VINTED_GATEWAY_SEED_DEDICATED }}
+          HQ_VG2_FORCE_REFRESH: ${{ inputs.mode == 'gateway-upstream-refresh' }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VINTED_USER_ID: '271911480'
+        run: python vinted_upstream_identity.py
+      - name: Wardrobe reads vs latest HQ snapshot (no publication)
+        if: ${{ inputs.mode == 'gateway-wardrobe-compare' }}
+        working-directory: cloud
+        env:
+          VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VINTED_USER_ID: '271911480'
+        run: python vinted_wardrobe_compare.py

@@ -1,0 +1,6 @@
+# Gateway v2 transport: figurophobia/vinted-mcp (MIT), pinned to the audited commit.
+# The library is used unmodified; see cloud/vinted_upstream_gateway.py.
+vinted-mcp @ git+https://github.com/figurophobia/vinted-mcp@8dd96238c67c134cfd0fe96305264089b00b62ed
+curl_cffi==0.17.1
+cryptography==51.0.1
+mcp==2.4.0
