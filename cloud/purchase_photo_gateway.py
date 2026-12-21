@@ -22,6 +22,29 @@ from vinted_upstream_gateway import ConfigError, Gateway, SupabaseStore, build
 API_HEADERS = {"Accept": "application/json, text/plain, */*", "Platform": "web", "x-next-app": "marketplace-web"}
 
 
+def normalize_transaction(tx: dict) -> dict:
+    """Give the capture code the fields it reads: id, item_ids, item_photo."""
+    result = dict(tx)
+    ids = tx.get("item_ids")
+    if not ids:
+        if tx.get("item_id"):
+            ids = [tx["item_id"]]
+        elif isinstance(tx.get("item"), dict) and tx["item"].get("id"):
+            ids = [tx["item"]["id"]]
+        elif isinstance(tx.get("items"), list):
+            ids = [i.get("id") for i in tx["items"] if isinstance(i, dict) and i.get("id")]
+        elif isinstance(tx.get("order"), dict) and isinstance(tx["order"].get("items"), list):
+            ids = [i.get("item_id") or i.get("id") for i in tx["order"]["items"] if isinstance(i, dict)]
+    result["item_ids"] = [i for i in (ids or []) if i]
+    if not result.get("item_photo") and isinstance(tx.get("item"), dict):
+        photo = tx["item"].get("photo") or {}
+        if photo.get("full_size_url") or photo.get("url"):
+            result["item_photo"] = {"full_size_url": photo.get("full_size_url") or photo.get("url")}
+    if not result["item_ids"]:
+        print(f"Transaction payload keys (no values): {sorted(tx)[:40]}")
+    return result
+
+
 class GatewayBuyer:
     def __init__(self, gateway: Gateway, expected_user: int):
         self.gateway = gateway
@@ -71,33 +94,25 @@ class GatewayBuyer:
         return found
 
     def transaction(self, conversation_id):
-        """Transaction (id, item_ids) for an order's conversation.
+        """Transaction (id, item_ids) for an order's conversation, the upstream way.
 
-        Vinted moved conversations to UUID ids served by the messaging API
-        (upstream ``Vinted.conversation``); the old /api/v2/conversations/<id>
-        path answers 404 for them. Read the conversation there, then the
-        transaction by id when the conversation does not embed item ids.
+        Vinted conversations now have UUID ids on the messaging API (upstream
+        ``Vinted.conversation``); ``data.transaction_id`` there leads to
+        ``GET /api/v2/transactions/<id>`` (upstream ``Vinted.transaction``).
         """
         response = self.http.get(f"https://api.vinted.pl/messaging/main/conversations/{conversation_id}",
                                  headers={"Accept": "application/json"})
-        if response.status_code == 404:
-            response = self.http.get(f"https://www.vinted.pl/api/v2/conversations/{conversation_id}",
-                                     headers={"Accept": "application/json"})
         response.raise_for_status()
-        payload = response.json()
-        conversation = payload.get("conversation") or payload
-        transaction = conversation.get("transaction") or {}
-        transaction_id = (conversation.get("data") or {}).get("transaction_id") or transaction.get("id")
-        if transaction.get("item_ids") or not transaction_id:
-            return transaction
+        conversation = response.json()
+        conversation = conversation.get("conversation") or conversation
+        transaction_id = (conversation.get("data") or {}).get("transaction_id") or (conversation.get("transaction") or {}).get("id")
+        if not transaction_id:
+            raise RuntimeError("Conversation has no transaction")
         detail = self.http.get(f"https://www.vinted.pl/api/v2/transactions/{int(transaction_id)}",
                                headers={"Accept": "application/json"})
         detail.raise_for_status()
         body = detail.json()
-        result = body.get("transaction") or body
-        if not result.get("item_ids"):
-            print(f"Transaction payload keys (no values): {sorted(result)[:40]}")
-        return result
+        return normalize_transaction(body.get("transaction") or body)
 
     def listing(self, listing_id):
         response = self.http.get(f"https://www.vinted.pl/items/{listing_id}", headers={"Accept": "text/html,application/xhtml+xml"})

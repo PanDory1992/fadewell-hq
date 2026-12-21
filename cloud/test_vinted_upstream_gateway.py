@@ -301,19 +301,17 @@ class BuyerTest(Base):
         from purchase_photo_gateway import GatewayBuyer
         fake = self.network(reply(200, {'user': {'id': USER}}),
                             reply(200, {'my_orders': [{'transaction_id': 10, 'conversation_id': 77}]}),
-                            reply(200, {'conversation': {'transaction': {'id': 10, 'item_ids': [5]}}}),
-                            reply(200, {'conversation': {'data': {'transaction_id': 11}}}),
-                            reply(200, {'transaction': {'id': 11, 'item_ids': [6]}}))
+                            reply(200, {'data': {'transaction_id': 10}}),
+                            reply(200, {'transaction': {'id': 10, 'item': {'id': 5, 'photo': {'url': 'https://images1.vinted.net/a.jpg'}}}}))
         with mock.patch.dict(os.environ, {'VINTED_GATEWAY_SESSION_SEED': seed(), 'VINTED_USER_ID': str(USER)}, clear=False):
             os.environ.pop('SUPABASE_URL', None)
             buyer = GatewayBuyer.from_env()
         self.assertEqual(buyer.orders()[0]['transaction_id'], 10)
-        self.assertEqual(buyer.transaction(77)['id'], 10)
-        self.assertEqual(buyer.transaction('uuid-1')['item_ids'], [6])
+        tx = buyer.transaction('uuid-1')
+        self.assertEqual((tx['id'], tx['item_ids'], tx['item_photo']['full_size_url']), (10, [5], 'https://images1.vinted.net/a.jpg'))
         self.assertEqual([c[1] for c in fake.calls], ['https://www.vinted.pl/api/v2/users/current',
             'https://api.vinted.pl/escrow-orders/api/v2/current-user/escrow-orders',
-            'https://api.vinted.pl/messaging/main/conversations/77', 'https://api.vinted.pl/messaging/main/conversations/uuid-1',
-            'https://www.vinted.pl/api/v2/transactions/11'])
+            'https://api.vinted.pl/messaging/main/conversations/uuid-1', 'https://www.vinted.pl/api/v2/transactions/10'])
         self.assertEqual(buyer.cookie_header(), '')
 
     def test_wrong_account_is_refused(self):
