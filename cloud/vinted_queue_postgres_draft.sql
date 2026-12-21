@@ -93,7 +93,7 @@ begin
   return job;
 end $$;
 
-create function public.hq_vg2_claim(p_scope text,p_ttl integer default 120)
+create function public.hq_vg2_claim(p_scope text,p_ttl integer default 120,p_capability text default null)
 returns jsonb language plpgsql security invoker set search_path = '' as $$
 declare s public.hq_vg2_scopes%rowtype; j public.hq_vg2_jobs%rowtype; t timestamptz;
 begin
@@ -113,7 +113,7 @@ begin
     end if;
     return null;
   end if;
-  select * into j from public.hq_vg2_jobs where scope=p_scope and state='queued' and next_at<=t order by created_at,id limit 1;
+  select * into j from public.hq_vg2_jobs where scope=p_scope and state='queued' and next_at<=t and (p_capability is null or capability=p_capability) order by created_at,id limit 1;
   if not found then return null; end if;
   update public.hq_vg2_jobs set state='running',attempts=attempts+1,token=gen_random_uuid(),expires_at=t+make_interval(secs=>p_ttl) where id=j.id returning * into j;
   return jsonb_build_object('id',j.id,'scope',j.scope,'capability',j.capability,'work_key',j.work_key,'token',j.token,'attempt',j.attempts,'expires_at',j.expires_at);
@@ -121,6 +121,17 @@ end $$;
 
 -- Wardrobe success requires atomic staging through hq_vg2_stage_wardrobe.
 -- Other capabilities still require their own staging contracts before live use.
+-- Recheck the gate immediately before each external read. Require sufficient
+-- remaining lease for a bounded transport timeout; no lease renewal by client.
+create function public.hq_vg2_permit_read(p_scope text,p_job uuid,p_token uuid,p_min_remaining integer default 15)
+returns boolean language sql security invoker set search_path = '' as $$
+  select coalesce(p_min_remaining between 1 and 120,false) and exists(
+    select 1 from public.hq_vg2_jobs j join public.hq_vg2_scopes s using(scope)
+    where j.scope=p_scope and j.id=p_job and j.token=p_token and j.state='running'
+      and not s.blocked and j.expires_at>clock_timestamp()+make_interval(secs=>p_min_remaining)
+  )
+$$;
+
 create function public.hq_vg2_finish(p_scope text,p_job uuid,p_token uuid,p_http_status integer,p_valid_complete_read boolean default false,p_retry_after integer default null)
 returns boolean language plpgsql security invoker set search_path = '' as $$
 declare s public.hq_vg2_scopes%rowtype; j public.hq_vg2_jobs%rowtype; t timestamptz;
@@ -180,8 +191,10 @@ begin
   return true;
 end $$;
 
-revoke all on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) from public,anon,authenticated;
-grant execute on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) to service_role;
+revoke all on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer,text),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) from public,anon,authenticated;
+grant execute on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer,text),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) to service_role;
 revoke all on function public.hq_vg2_stage_wardrobe(text,uuid,uuid,bigint,timestamptz,integer,jsonb) from public,anon,authenticated;
 grant execute on function public.hq_vg2_stage_wardrobe(text,uuid,uuid,bigint,timestamptz,integer,jsonb) to service_role;
+revoke all on function public.hq_vg2_permit_read(text,uuid,uuid,integer) from public,anon,authenticated;
+grant execute on function public.hq_vg2_permit_read(text,uuid,uuid,integer) to service_role;
 commit;
