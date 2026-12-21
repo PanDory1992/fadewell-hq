@@ -48,6 +48,9 @@ UPSTREAM_SHA = '8dd96238c67c134cfd0fe96305264089b00b62ed'
 DOMAIN = 'pl'
 ALLOWED_HOSTS = frozenset({'www.vinted.pl', 'api.vinted.pl'})
 REFRESH_PATH = '/web/api/auth/refresh'
+#: POST endpoints that only look data up (used by upstream read tools
+#: listing_options and get_offer_constraints); they change nothing.
+READ_ONLY_POSTS = frozenset({'/api/v2/item_upload/attributes', '/api/v2/offers/request_options'})
 SEAL_AAD = b'fadewell-vg2-upstream-session-v1'
 DEFAULT_PACE_S = 3.0
 DEFAULT_BUDGET = 8
@@ -229,7 +232,8 @@ class Guard:
         if parts.scheme != 'https' or parts.hostname not in ALLOWED_HOSTS:
             raise GatewayStop('host_not_allowed')
         is_refresh = method.upper() == 'POST' and parts.path == REFRESH_PATH
-        if method.upper() != 'GET' and not is_refresh:
+        is_lookup = method.upper() == 'POST' and parts.path in READ_ONLY_POSTS
+        if method.upper() != 'GET' and not (is_refresh or is_lookup):
             raise GatewayStop('write_blocked')
         if self.attempts >= self.budget:
             raise GatewayStop('budget_exhausted')

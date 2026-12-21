@@ -325,5 +325,58 @@ class BuyerTest(Base):
                 GatewayBuyer.from_env()
 
 
+
+class ToolsTest(Base):
+    def run_queue(self, calls, *responses):
+        import os
+        import vinted_gateway_tools as tools
+        queue, done = list(calls), []
+
+        class FakeHq:
+            def __init__(self, *a):
+                pass
+
+            def rpc(self, name, body):
+                return 0
+
+            def claim(self, run_id):
+                return queue.pop(0) if queue else None
+
+            def finish(self, cid, state, mode, result=None, error=None):
+                done.append((cid, state, mode, result, error))
+
+        fake = self.network(*responses)
+        env = {'SUPABASE_URL': 'https://x.supabase.co', 'SUPABASE_SERVICE_ROLE_KEY': 'k', 'VINTED_GATEWAY_SESSION_SEED': seed()}
+        with mock.patch.object(tools, 'Hq', FakeHq), mock.patch.object(tools, 'SupabaseStore') as store, \
+                mock.patch.dict(os.environ, env):
+            store.from_env.return_value = None
+            code = tools.main()
+        return code, done, fake
+
+    def test_read_tool_runs_upstream_function_and_writes_are_blocked(self):
+        calls = [{'id': '1', 'capability': 'whoami', 'arguments': {}},
+                 {'id': '2', 'capability': 'send_message', 'arguments': {'conversation_id': 'x', 'text': 'hi'}},
+                 {'id': '3', 'capability': 'checkout_pay', 'arguments': {}},
+                 {'id': '4', 'capability': 'get_item', 'arguments': {'item': 5}}]
+        code, done, fake = self.run_queue(calls, reply(200, {'user': {'id': USER, 'login': 'falka.falka35'}}))
+        self.assertEqual(code, 0)
+        self.assertEqual([(d[0], d[1], d[2]) for d in done], [('1', 'DONE', 'LIVE'), ('2', 'BLOCKED', 'BLOCKED'),
+                                                              ('3', 'BLOCKED', 'BLOCKED'), ('4', 'FAILED', 'LIVE')])
+        self.assertEqual(done[0][3]['id'], USER)
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_denial_stops_the_run(self):
+        calls = [{'id': '1', 'capability': 'list_inbox', 'arguments': {}}, {'id': '2', 'capability': 'whoami', 'arguments': {}}]
+        code, done, fake = self.run_queue(calls, reply(403, '<html>no</html>'))
+        self.assertEqual([d[1] for d in done], ['FAILED'])
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_lookup_posts_allowed_other_posts_refused(self):
+        g = gw.build(seed(), None)
+        g.guard.check('POST', 'https://www.vinted.pl/api/v2/offers/request_options')
+        with self.assertRaises(gw.GatewayStop):
+            g.guard.check('POST', 'https://www.vinted.pl/api/v2/items/5/delete')
+
+
 if __name__ == '__main__':
     unittest.main()
