@@ -58,7 +58,7 @@ Deno.serve(async request => {
   if (body.action === 'health') {
     const [session, runs] = await Promise.all([
       db.from('hq_vinted_gateway_session').select('refresh_iat,updated_at,upstream_sha,updated_by,source').eq('id', 'primary').maybeSingle(),
-      db.from('hq_collector_runs').select('source,status,started_at,finished_at,item_count,error').order('started_at', { ascending: false }).limit(8),
+      db.from('hq_collector_runs').select('source,status,started_at,completed_at,item_count,error').order('started_at', { ascending: false }).limit(8),
     ]);
     return reply({
       session: session.data ? { refreshed_at: new Date(Number(session.data.refresh_iat) * 1000).toISOString(), saved_at: session.data.updated_at, upstream: session.data.upstream_sha, by: session.data.updated_by } : null,
