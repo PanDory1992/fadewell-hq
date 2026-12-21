@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const model=require('./vinted-center-model.js');
-const manifest=JSON.parse(fs.readFileSync(path.join(__dirname,'../cloud/vinted_capabilities.json'),'utf8'));
+const manifest=JSON.parse(fs.readFileSync(path.join(__dirname,'vinted_capabilities.json'),'utf8'));
 const ctx={};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'vinted-center-data.js'),'utf8'),ctx);
 assert.equal(JSON.stringify(ctx.VG2_MANIFEST),JSON.stringify(manifest));
 const all=Object.values(model.sections).flat();assert.equal(all.length,60);assert.equal(new Set(all).size,60);
@@ -17,4 +17,8 @@ assert.equal(state.blocked,true);assert.equal(state.lastSuccess,'2026-12-21T12:0
 state=model.simulate(state,'success','2026-12-21T12:02:00Z');assert.equal(state.health,'access_denied');assert.equal(state.lastSuccess,'2026-12-21T12:00:00Z');
 assert.equal(model.simulate(model.initial(),'partial','2026-12-21T12:00:00Z').lastSuccess,null);
 assert.equal(model.simulate(model.initial(),'429','2026-12-21T12:00:00Z').blocked,true);
+assert.equal(model.simulate(model.initial(),'401','2026-12-21T12:00:00Z').health,'auth_required');
+assert.equal(manifest.capabilities.find(x=>x.name==='seller_items').access_scope,'public');
+assert.equal(manifest.capabilities.find(x=>x.name==='list_purchases').access_scope,'account');
+assert.equal(manifest.capabilities.filter(x=>x.access_scope==='disabled').length,31);
 console.log('60 unique functions, exact manifest, search/filter, 403/429 and partial state checks passed');
