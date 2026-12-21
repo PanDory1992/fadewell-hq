@@ -425,7 +425,10 @@ def main():
         for listing_id in ids:
             _, urls = vinted.listing(listing_id)
             counts.append(len(urls))
-        print(f"Vinted buyer access confirmed: {len(ids)} listing(s), photo counts {counts}")
+        fallback = bool((transaction.get("item_photo") or {}).get("full_size_url"))
+        print(f"Vinted buyer access confirmed: {len(ids)} listing(s), photo counts {counts}, transaction photo fallback {fallback}")
+        if not fallback and not any(counts):
+            print(f"Transaction keys (no values): {sorted(transaction)[:40]}")
         return
     replay_receipt_id = os.environ.get("VINTED_REPLAY_RECEIPT_ID", "").strip()
     if replay_receipt_id:
