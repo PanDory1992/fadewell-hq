@@ -16,9 +16,10 @@
     const s={...state,log:[...state.log]};
     function note(message){s.log.unshift({at:now,message});s.log=s.log.slice(0,12);}
     if(event==='reset')return initial();
-    if(!['success','403','429','partial'].includes(event))throw Error('unknown fixture');
+    if(!['success','401','403','429','partial'].includes(event))throw Error('unknown fixture');
     if(s.blocked){s.queued=1;note('Zadanie oczekuje; wspólna blokada dostępu. Brak kolejnego żądania.');return s;}
     if(event==='success'){s.health='healthy';s.lastSuccess=now;s.queued=0;note('Kompletny snapshot testowy przyjęty do staging.');}
+    if(event==='401'){s.health='auth_required';s.blocked=true;s.queued=1;note('HTTP 401: wymagane poprawne uwierzytelnienie. Nie ponawiamy.');}
     if(event==='403'){s.health='access_denied';s.blocked=true;s.queued=1;note('HTTP 403: zatrzymano odczyty. Ostatni poprawny snapshot pozostaje.');}
     if(event==='429'){s.health='rate_limited';s.blocked=true;s.queued=1;note('HTTP 429: wspólny cooldown; zadanie pozostaje w kolejce.');}
     if(event==='partial'){s.health='invalid_response';s.queued=0;note('Niepełny snapshot odrzucony. Bez publikacji.');}
