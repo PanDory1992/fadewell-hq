@@ -49,6 +49,7 @@ class GatewayBuyer:
     def __init__(self, gateway: Gateway, expected_user: int):
         self.gateway = gateway
         self.http = GatewayHTTP(gateway, frozenset({"platform", "x-next-app"}))
+        self._tid_by_conversation: dict[str, str] = {}
         me = gateway.client.get("core", "/users/current")
         if not me.ok:
             raise requests.HTTPError(f"{me.status} buyer session check", response=GatewayResponse.from_upstream(me))
@@ -89,6 +90,11 @@ class GatewayBuyer:
             response.raise_for_status()
             batch = response.json().get("my_orders", [])
             found.extend(batch)
+            for row in batch:
+                cid = row.get("conversation_id") or row.get("conversationId")
+                tid = row.get("transaction_id") or row.get("transactionId")
+                if cid and tid:
+                    self._tid_by_conversation[str(cid)] = str(tid)
             if len(batch) < 20:
                 break
         return found
@@ -96,18 +102,24 @@ class GatewayBuyer:
     def transaction(self, conversation_id):
         """Transaction (id, item_ids) for an order's conversation, the upstream way.
 
-        Vinted conversations now have UUID ids on the messaging API (upstream
-        ``Vinted.conversation``); ``data.transaction_id`` there leads to
-        ``GET /api/v2/transactions/<id>`` (upstream ``Vinted.transaction``).
+        The order row already names its transaction; that id goes to
+        ``GET /api/v2/transactions/<id>`` (upstream ``Vinted.transaction``),
+        which must answer with the same id. Only an order not seen in this run
+        falls back to the messaging conversation (UUID ids, upstream
+        ``Vinted.conversation``) for ``data.transaction_id``.
         """
-        response = self.http.get(f"https://api.vinted.pl/messaging/main/conversations/{conversation_id}",
-                                 headers={"Accept": "application/json"})
-        response.raise_for_status()
-        conversation = response.json()
-        conversation = conversation.get("conversation") or conversation
-        transaction_id = (conversation.get("data") or {}).get("transaction_id") or (conversation.get("transaction") or {}).get("id")
+        transaction_id = self._tid_by_conversation.get(str(conversation_id))
         if not transaction_id:
-            raise RuntimeError("Conversation has no transaction")
+            response = self.http.get(f"https://api.vinted.pl/messaging/main/conversations/{conversation_id}",
+                                     headers={"Accept": "application/json"})
+            response.raise_for_status()
+            payload = response.json()
+            inner = payload.get("conversation") if isinstance(payload.get("conversation"), dict) else {}
+            transaction_id = ((payload.get("data") or {}).get("transaction_id") or (inner.get("data") or {}).get("transaction_id")
+                              or (inner.get("transaction") or {}).get("id") or (payload.get("transaction") or {}).get("id"))
+            if not transaction_id:
+                print(f"Conversation payload keys (no values): {sorted(payload)[:30]} / {sorted(inner)[:30]}")
+                raise RuntimeError("Conversation has no transaction")
         detail = self.http.get(f"https://www.vinted.pl/api/v2/transactions/{int(transaction_id)}",
                                headers={"Accept": "application/json"})
         detail.raise_for_status()
