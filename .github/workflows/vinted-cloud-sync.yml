@@ -12,7 +12,7 @@ on:
           - manual
           - watchdog
           - degraded
-          - gateway-probe
+          - gateway-identity
 
 permissions:
   contents: read
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   snapshot:
-    if: ${{ github.ref_name == 'main' && inputs.mode != 'gateway-probe' }}
+    if: ${{ github.ref_name == 'main' && (inputs.mode == 'manual' || inputs.mode == 'watchdog' || inputs.mode == 'degraded') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -51,16 +51,16 @@ jobs:
         if: ${{ inputs.mode != 'manual' && steps.collect.outcome == 'failure' }}
         run: echo "::warning title=Vinted collector stale::Vinted collection failed after retries. HQ freshness remains the operational alert."
 
-  gateway-probe:
-    if: ${{ github.ref_name == 'codex/vinted-gateway-v2-foundation-20261221' && inputs.mode == 'gateway-probe' }}
+  gateway-identity:
+    if: ${{ github.ref_name == 'codex/vinted-gateway-v2-foundation-20261221' && inputs.mode == 'gateway-identity' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@v6
-      - name: Run isolated authorized wardrobe GET (no publication)
+      - name: Verify separately authorized account identity (no publication)
         env:
           HQ_VG2_AUTH_READ_ENABLED: 'true'
-          HQ_VG2_AUTH_MODE: session_cookie
-          HQ_VG2_AUTH_SECRET: ${{ secrets.VINTED_BUYER_COOKIE }}
+          HQ_VG2_AUTH_MODE: ${{ vars.VINTED_GATEWAY_READ_AUTH_MODE }}
+          HQ_VG2_AUTH_SECRET: ${{ secrets.VINTED_GATEWAY_READ_CREDENTIAL }}
           VINTED_USER_ID: '271911480'
-        run: python3 cloud/vinted_gateway_probe.py
+        run: python3 cloud/vinted_identity_probe.py
