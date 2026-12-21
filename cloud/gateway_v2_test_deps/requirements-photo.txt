@@ -1,0 +1,3 @@
+# Isolated photo-worker tests only; not a production dependency lock.
+# No Vinted package or session library is installed.
+Pillow==13.0.0
