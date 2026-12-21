@@ -35,7 +35,7 @@ async function loadHealth() {
     return h;
     const runs = h.collector_runs || [];
     const ok = runs.find(r => r.status === 'SUCCESS');
-    $('lastRead').textContent = ok ? dateTime(ok.finished_at || ok.started_at) : '—';
+    $('lastRead').textContent = ok ? dateTime(ok.completed_at || ok.started_at) : '—';
     $('lastReadNote').textContent = ok ? `${ok.item_count} ogłoszeń · ${ok.source}` : 'Brak udanego odczytu w ostatnich przebiegach';
     const list = $('runs'); list.replaceChildren();
     for (const r of runs) {

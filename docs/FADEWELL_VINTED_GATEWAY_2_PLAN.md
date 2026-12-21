@@ -201,3 +201,11 @@ Nie uznajemy sukcesu na podstawie samego HTTP 200 lub zielonego workflow. Wdroż
 - **Znaleziony stary błąd zdjęć zakupów (niezależny od 403):** Vinted zmienił ID rozmów na UUID, stary adres `/api/v2/conversations/<id>` zwracał 404. Teraz transakcja pochodzi z wiersza zamówienia → `/api/v2/transactions/<id>` (jak w upstream). Dodano zapasowe zdjęcie z wiersza zamówienia, gdy ogłoszenie zniknęło po sprzedaży.
 - **Vinted Center (PR #88):** kolejka `hq_vinted_gateway_calls` (RLS tylko właściciel), Edge `hq-vinted-tools` (wdrożona), worker `cloud/vinted_gateway_tools.py` wywołuje oryginalne funkcje `vinted_mcp.mcp_server`. 29 odczytów LIVE; 27 zapisów/automatyzacji i 4 checkout ZABLOKOWANE do osobnej decyzji. Wyniki tylko w HQ, nigdy w logach.
 - Ryzyka otwarte: storefront i kolektor dzielą IP GitHub Actions z innymi; przy 403 przełącznik powrotu nie pomoże (stary transport dostawał 403). Refresh token wygasa po ok. 7 dniach bez użycia; harmonogram zdjęć zakupów (co 4 h) utrzymuje sesję przy życiu.
+
+## 15. Dziennik – 21.12.2026 (audyt HQ, pakiet P0)
+
+- **Bezpieczeństwo:** widoki `hq_vinted_transaction_current`, `hq_vinted_transaction_message_current`, `hq_vinted_operations_exceptions` działały z prawami właściciela bazy, bez sprawdzenia właściciela HQ, z prawem odczytu dla roli `anon` (publiczny klucz w kodzie HQ). Przed poprawką rola `anon` widziała 289 transakcji i 404 powiązania z mailami. Teraz `security_invoker` + odebrane prawa `anon`: `anon` dostaje „permission denied”, właściciel widzi 289, inny zalogowany użytkownik 0.
+- **Vinted Center:** karta przebiegów kolektora używała nieistniejącej kolumny `finished_at`; poprawione na `completed_at`.
+- **Wycofany kolektor Edge** `hq-vinted-collector` (Vinted odpowiadał 403): odpowiada 410 „retired”; usunięty jego duplikat resolvera `_shared/vinted-resolver.ts`; test kontraktu relist sprawdza teraz żywy kolektor `cloud/vinted_snapshot_sync.py` i `cloud/listing_resolver.py`. Wyczyszczony stan bezpiecznika (`edge_degraded_*`).
+- Strażnik Apps Script (`hq-vinted-watchdog`) **zostaje**: po wycofaniu Edge nie uruchamia już trybu „degraded”, a jako niezależny drugi zegar odpala zbieranie tylko, gdy dane są starsze niż 70 min.
+- Decyzje właściciela (zapisy na koncie, repo publiczne/prywatne, 2 sprzedaże bez DEN): bez zmian, wstrzymane.
