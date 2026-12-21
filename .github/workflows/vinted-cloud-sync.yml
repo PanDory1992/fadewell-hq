@@ -12,16 +12,18 @@ on:
           - manual
           - watchdog
           - degraded
+          - gateway-probe
 
 permissions:
   contents: read
 
 concurrency:
-  group: vinted-live-wardrobe-sync
+  group: ${{ github.ref_name == 'main' && 'vinted-live-wardrobe-sync' || 'vinted-gateway-v2-authorized-probe' }}
   cancel-in-progress: false
 
 jobs:
   snapshot:
+    if: ${{ github.ref_name == 'main' && inputs.mode != 'gateway-probe' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -48,3 +50,17 @@ jobs:
       - name: Keep watchdog failure visible without notification spam
         if: ${{ inputs.mode != 'manual' && steps.collect.outcome == 'failure' }}
         run: echo "::warning title=Vinted collector stale::Vinted collection failed after retries. HQ freshness remains the operational alert."
+
+  gateway-probe:
+    if: ${{ github.ref_name == 'codex/vinted-gateway-v2-foundation-20261221' && inputs.mode == 'gateway-probe' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run isolated authorized wardrobe GET (no publication)
+        env:
+          HQ_VG2_AUTH_READ_ENABLED: 'true'
+          HQ_VG2_AUTH_MODE: session_cookie
+          HQ_VG2_AUTH_SECRET: ${{ secrets.VINTED_BUYER_COOKIE }}
+          VINTED_USER_ID: '271911480'
+        run: python3 cloud/vinted_gateway_probe.py
