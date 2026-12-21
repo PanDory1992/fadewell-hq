@@ -66,6 +66,7 @@ class AuthorizedWardrobeSource:
         self._opener=opener or build_opener(NoRedirect())
         self._anchor=clock()
         self._seller=None
+        self._blocked=False
 
     def page(self,seller_id:int,number:int)->Reply:
         if type(seller_id) is not int or seller_id<=0 or type(number) is not int or not 1<=number<=100:
@@ -80,11 +81,20 @@ class AuthorizedWardrobeSource:
         """Fixed account identity endpoint, not a public profile or a JWT claim."""
         return self._get('/api/v2/users/current')
 
+    def transaction(self,transaction_id:int,*,identity_verified:bool,permit)->Reply:
+        """Read one purchase deal after verified account and durable gate."""
+        if type(transaction_id) is not int or transaction_id<=0:raise ValueError('invalid transaction id')
+        if identity_verified is not True or not callable(permit) or permit() is not True:
+            raise PermissionError('account gate required')
+        return self._get(f'/api/v2/transactions/{transaction_id}')
+
     def _get(self,path:str)->Reply:
+        if self._blocked:raise PermissionError('provider gate closed')
         req=Request(HOST+path,headers={'Accept':'application/json','User-Agent':'FADEWELL-Gateway/2.0',self.credential.header:self.credential.value},method='GET')
         try:
             with self._opener.open(req,timeout=TIMEOUT) as response:
                 status=response.status
+                if status in (401,403,429):self._blocked=True
                 if status!=200:return Reply(status,None,_retry_after(response.headers.get('Retry-After')))
                 if response.geturl()!=req.full_url:raise ValueError('unexpected redirect')
                 if response.headers.get('Content-Type','').split(';',1)[0].strip().lower()!='application/json':raise ValueError('unexpected response content type')
@@ -95,6 +105,7 @@ class AuthorizedWardrobeSource:
                 return Reply(200,json.loads(body))
         except HTTPError as exc:
             # Never log response body or authentication header. No fallback.
+            if exc.code in (401,403,429):self._blocked=True
             try:return Reply(exc.code,None,_retry_after((exc.headers or {}).get('Retry-After')))
             finally:exc.close()
         except (URLError,TimeoutError,OSError) as exc:
