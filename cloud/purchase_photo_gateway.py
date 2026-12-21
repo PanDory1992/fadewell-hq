@@ -71,11 +71,33 @@ class GatewayBuyer:
         return found
 
     def transaction(self, conversation_id):
-        response = self.http.get(f"https://www.vinted.pl/api/v2/conversations/{conversation_id}",
+        """Transaction (id, item_ids) for an order's conversation.
+
+        Vinted moved conversations to UUID ids served by the messaging API
+        (upstream ``Vinted.conversation``); the old /api/v2/conversations/<id>
+        path answers 404 for them. Read the conversation there, then the
+        transaction by id when the conversation does not embed item ids.
+        """
+        response = self.http.get(f"https://api.vinted.pl/messaging/main/conversations/{conversation_id}",
                                  headers={"Accept": "application/json"})
+        if response.status_code == 404:
+            response = self.http.get(f"https://www.vinted.pl/api/v2/conversations/{conversation_id}",
+                                     headers={"Accept": "application/json"})
         response.raise_for_status()
         payload = response.json()
-        return (payload.get("conversation") or payload).get("transaction") or {}
+        conversation = payload.get("conversation") or payload
+        transaction = conversation.get("transaction") or {}
+        transaction_id = (conversation.get("data") or {}).get("transaction_id") or transaction.get("id")
+        if transaction.get("item_ids") or not transaction_id:
+            return transaction
+        detail = self.http.get(f"https://www.vinted.pl/api/v2/transactions/{int(transaction_id)}",
+                               headers={"Accept": "application/json"})
+        detail.raise_for_status()
+        body = detail.json()
+        result = body.get("transaction") or body
+        if not result.get("item_ids"):
+            print(f"Transaction payload keys (no values): {sorted(result)[:40]}")
+        return result
 
     def listing(self, listing_id):
         response = self.http.get(f"https://www.vinted.pl/items/{listing_id}", headers={"Accept": "text/html,application/xhtml+xml"})
