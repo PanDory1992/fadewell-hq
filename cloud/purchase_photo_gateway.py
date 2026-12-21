@@ -67,6 +67,7 @@ class GatewayBuyer:
         self.gateway = gateway
         self.http = GatewayHTTP(gateway, frozenset({"platform", "x-next-app"}))
         self._tid_by_conversation: dict[str, str] = {}
+        self._photo_by_conversation: dict[str, str] = {}
         me = gateway.client.get("core", "/users/current")
         if not me.ok:
             raise requests.HTTPError(f"{me.status} buyer session check", response=GatewayResponse.from_upstream(me))
@@ -112,6 +113,8 @@ class GatewayBuyer:
                 tid = row.get("transaction_id") or row.get("transactionId")
                 if cid and tid:
                     self._tid_by_conversation[str(cid)] = str(tid)
+                if cid and isinstance(row.get("photo_url"), str):
+                    self._photo_by_conversation[str(cid)] = row["photo_url"]
             if len(batch) < 20:
                 break
         return found
@@ -141,7 +144,12 @@ class GatewayBuyer:
                                headers={"Accept": "application/json"})
         detail.raise_for_status()
         body = detail.json()
-        return normalize_transaction(body.get("transaction") or body)
+        result = normalize_transaction(body.get("transaction") or body)
+        photo = self._photo_by_conversation.get(str(conversation_id))
+        if not (result.get("item_photo") or {}).get("full_size_url") and photo:
+            # Listings are often removed after a sale; the order row keeps its photo.
+            result["item_photo"] = {"full_size_url": photo}
+        return result
 
     def listing(self, listing_id):
         response = self.http.get(f"https://www.vinted.pl/items/{listing_id}", headers={"Accept": "text/html,application/xhtml+xml"})
