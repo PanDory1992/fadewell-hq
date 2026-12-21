@@ -10,6 +10,7 @@ from datetime import datetime,timezone
 from email.utils import parsedate_to_datetime
 import json
 import os
+import re
 import time
 from urllib.error import HTTPError,URLError
 from urllib.parse import urlencode
@@ -42,6 +43,12 @@ class ReadCredential:
             raise ValueError('invalid authorized credential configuration')
     def __repr__(self):return 'ReadCredential(<redacted>)'
 
+def approved_cookie(raw):
+    """Owner-supplied access credential only, never refresh or anti-bot cookies."""
+    if not isinstance(raw,str) or not re.fullmatch(r'access_token_web=[A-Za-z0-9._~+/%=-]{1,12000}',raw):
+        raise ValueError('only the authorized access session cookie is accepted')
+    return ReadCredential('Cookie',raw)
+
 def configured_source(environ=None):
     """Explicit enable flag and user-provided approved credential, no fallbacks."""
     env=os.environ if environ is None else environ
@@ -49,7 +56,7 @@ def configured_source(environ=None):
     mode=env.get('HQ_VG2_AUTH_MODE');secret=env.get('HQ_VG2_AUTH_SECRET')
     if not secret:raise PermissionError('authorized credential not configured')
     if mode=='bearer':credential=ReadCredential('Authorization','Bearer '+secret)
-    elif mode=='session_cookie':credential=ReadCredential('Cookie',secret)
+    elif mode=='session_cookie':credential=approved_cookie(secret)
     else:raise PermissionError('authorized credential mode not configured')
     return AuthorizedWardrobeSource(credential)
 
