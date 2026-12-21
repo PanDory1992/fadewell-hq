@@ -211,6 +211,12 @@ def sync_live_listing_metadata(rows):
     response.raise_for_status()
     print(f"Refreshed metadata for {response.json()} current live listing(s)")
 
+def collector_items():
+    """Owner-session read (real views/favourites); public read when unavailable."""
+    from vinted_account_wardrobe import account_items_or_none
+    items = account_items_or_none(USER_ID)
+    return items if items is not None else fetch_items()
+
 def main():
     global ACTIVE_VINTED_IDS
     lease = begin_collector_run()
@@ -220,7 +226,7 @@ def main():
     run_id = lease["run_id"]
     try:
         rec_ids = rec_listing_ids(); excluded = set(SCOPE["excluded_live_vinted_ids"]) | rec_ids; known_den_ids = known_den_listing_ids(); captured_at = datetime.now(timezone.utc).isoformat(); rows = []; live_items = []; excluded_active = []
-        for item in fetch_items():
+        for item in collector_items():
             item_id = str(item["id"])
             if item_id in excluded:
                 excluded_active.append({"vinted_item_id": item_id, "title": item.get("title") or None, "reason": "owner REC decision" if item_id in rec_ids else "manual scope exclusion"})

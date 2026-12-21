@@ -1,0 +1,36 @@
+name: Vinted Order Reconciliation
+
+# Nightly: Vinted sales and purchases (owner Gateway session, read-only) vs
+# the Ledger. Facts go to hq_vinted_order_observations; discrepancies appear
+# in HQ Sprawy. The Ledger is never changed here. Logs carry counts only.
+on:
+  schedule:
+    - cron: '41 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One writer of the Gateway account session across all workflows.
+  group: vinted-gateway-session
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: ${{ vars.VINTED_TRANSPORT != 'legacy' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install --disable-pip-version-check requests -r cloud/gateway_v2_test_deps/requirements-upstream.txt
+      - name: Reconcile Vinted orders with the Ledger
+        working-directory: cloud
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
+        run: python vinted_order_reconcile.py

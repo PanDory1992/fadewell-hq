@@ -29,6 +29,11 @@ jobs:
     if: ${{ github.ref_name == 'main' && (inputs.mode == 'manual' || inputs.mode == 'scheduled' || inputs.mode == 'watchdog' || inputs.mode == 'degraded') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The owner-session wardrobe read may refresh the Gateway session, so the
+    # job joins the single-writer group shared with tools and purchase photos.
+    concurrency:
+      group: vinted-gateway-session
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -46,6 +51,9 @@ jobs:
           COLLECTOR_SOURCE: ${{ inputs.mode == 'watchdog' && 'GITHUB_FALLBACK' || inputs.mode == 'degraded' && 'GITHUB_DEGRADED' || inputs.mode == 'scheduled' && 'GITHUB_GATEWAY_HOURLY' || 'GITHUB_MANUAL' }}
           # Gateway v2 transport; repository variable VINTED_TRANSPORT=legacy rolls back.
           VINTED_TRANSPORT: ${{ vars.VINTED_TRANSPORT || 'gateway' }}
+          # Owner-session read gives real views/favourites; HQ_VG2_ACCOUNT_READ=false rolls back to public.
+          HQ_VG2_ACCOUNT_READ: ${{ vars.HQ_VG2_ACCOUNT_READ || 'true' }}
+          VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
         run: |
           for attempt in 1 2 3; do
             python cloud/vinted_snapshot_sync.py && exit 0
@@ -55,6 +63,15 @@ jobs:
       - name: Keep watchdog failure visible without notification spam
         if: ${{ inputs.mode != 'manual' && steps.collect.outcome == 'failure' }}
         run: echo "::warning title=Vinted collector stale::Vinted collection failed after retries. HQ freshness remains the operational alert."
+      - name: Drain Vinted Center calls left by a cancelled worker run (no Vinted request when empty)
+        if: ${{ always() && vars.VINTED_TRANSPORT != 'legacy' }}
+        continue-on-error: true
+        working-directory: cloud
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
+        run: python vinted_gateway_tools.py
 
   gateway-branch:
     # Gateway v2 test branch only, read-only towards HQ. Pinned
