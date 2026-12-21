@@ -63,7 +63,39 @@ def jsonable(value):
     return json.loads(text)
 
 
+ESCROW_ORDERS = 'https://api.vinted.pl/escrow-orders/api/v2/current-user/escrow-orders'
+
+
+def pl_orders(gateway, kind: str, arguments: dict) -> dict:
+    """list_purchases / list_sales on vinted.pl.
+
+    Upstream calls /api/v2/my_orders (researched on vinted.es), which vinted.pl
+    answers with 404. The Polish web app reads the escrow-orders API instead;
+    HQ's purchase-photo worker uses the same endpoint. Same tool name and
+    parameters; Vinted's status filter is applied here on the returned rows.
+    """
+    page = int(arguments.get('page') or 1)
+    r = gateway.client.http.request('GET', ESCROW_ORDERS, params={'page': page, 'per_page': 20, 'type': kind},
+                                    headers={'Accept': 'application/json'})
+    if not r.ok:
+        return {'ok': False, 'status': r.status, 'error': r.error_reason}
+    rows = (r.data or {}).get('my_orders') or []
+    status = arguments.get('status') or 'in_progress'
+    if status != 'all':
+        wanted = {'in_progress': ('progress', 'pending', 'shipped', 'transit', 'paid'),
+                  'completed': ('complete', 'finished', 'delivered'), 'canceled': ('cancel', 'refund')}[status]
+        rows = [o for o in rows if any(w in str(o.get('status') or o.get('transaction_user_status') or '').lower() for w in wanted)]
+    return {'ok': True, 'source': 'vinted.pl escrow-orders API (upstream /my_orders is 404 on PL)', 'page': page,
+            'status_filter': status, 'orders': rows}
+
+
+PL_OVERRIDES = {'list_purchases': lambda g, a: pl_orders(g, 'purchased', a),
+                'list_sales': lambda g, a: pl_orders(g, 'sold', a)}
+
+
 def execute(gateway, capability: str, arguments: dict):
+    if capability in PL_OVERRIDES:
+        return PL_OVERRIDES[capability](gateway, arguments)
     if capability == 'session_status':
         return {'logged_in': True, 'domain': 'pl', 'source': gateway.state.source, 'upstream': UPSTREAM_SHA,
                 'writes_enabled': False, 'checkout_enabled': False, **gateway.cookie_claims()}

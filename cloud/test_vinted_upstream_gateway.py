@@ -365,6 +365,14 @@ class ToolsTest(Base):
         self.assertEqual(done[0][3]['id'], USER)
         self.assertEqual(len(fake.calls), 1)
 
+    def test_purchases_use_polish_orders_endpoint(self):
+        calls = [{'id': '1', 'capability': 'list_purchases', 'arguments': {'status': 'all'}}]
+        code, done, fake = self.run_queue(calls, reply(200, {'my_orders': [{'transaction_id': 1, 'status': 'Completed'}]}))
+        self.assertEqual(done[0][1], 'DONE')
+        self.assertEqual(done[0][3]['orders'][0]['transaction_id'], 1)
+        self.assertEqual(fake.calls[0][1], 'https://api.vinted.pl/escrow-orders/api/v2/current-user/escrow-orders')
+        self.assertEqual(fake.calls[0][2]['type'], 'purchased')
+
     def test_denial_stops_the_run(self):
         calls = [{'id': '1', 'capability': 'list_inbox', 'arguments': {}}, {'id': '2', 'capability': 'whoami', 'arguments': {}}]
         code, done, fake = self.run_queue(calls, reply(403, '<html>no</html>'))
