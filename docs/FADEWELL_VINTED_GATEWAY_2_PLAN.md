@@ -1,0 +1,145 @@
+# FADEWELL HQ — Vinted Gateway 2.0
+
+**Decyzja architektoniczna zatwierdzona przez Miki: 21.12.2026.** Migracja systemu, nie kolejna poprawka 403. Wdrożenie etapowe; produkcyjny cutover wyłącznie po spełnieniu bramek. Budżet dodatkowy: 0 PLN bez osobnej zgody.
+
+## 1. Stan rzeczywisty i diagnoza
+
+Źródło kodu HQ: [`PanDory1992/fadewell-hq@1265e68`](https://github.com/PanDory1992/fadewell-hq/tree/1265e68fcc001915d839951f0d35f176ae84b9c5). Stan zweryfikowany 21.12.2026, nie hipotetyczna architektura.
+
+```mermaid
+flowchart TD
+  A[Supabase cron :07] --> B[Edge hq-vinted-collector]
+  B --> C[Vinted web API: wardrobe]
+  B -->|degradacja| D[GitHub Actions vinted-cloud-sync]
+  E[HQ: odśwież ręcznie] --> F[Edge hq-vinted-refresh]
+  F --> D
+  D --> G[Python vinted_snapshot_sync / cloudscraper]
+  G --> C
+  B --> H[Supabase: snapshot, metadane, resolver]
+  G --> H
+  I[Gmail Apps Script] --> J[Edge hq-gmail-ingest]
+  J --> K[DEN + kolejka zdjęć]
+  K --> L[GitHub Actions purchase-photo-capture]
+  L --> M[Python purchase_photo_capture: osobna sesja]
+  M --> N[Vinted: zamówienie, rozmowa, zdjęcia]
+  M --> O[Supabase private storage / DEN]
+  P[Storefront cron co 15 min] --> Q[Python storefront_live_sync: odrębny klient]
+  Q --> C
+  Q --> R[Projekcja katalogu / fadewell-site]
+```
+
+Rzeczywiste ścieżki: `supabase/functions/hq-vinted-collector/index.ts`, `hq-vinted-refresh`, `hq-gmail-ingest`, `hq-sourcing-photo-capture`; `cloud/vinted_snapshot_sync.py`, `cloud/purchase_photo_capture.py`, `cloud/storefront_live_sync.py`; `.github/workflows/vinted-cloud-sync.yml`, `purchase-photo-capture.yml`, `storefront-sync.yml`; `web/wardrobe.html`. Kolektor używa wspólnej blokady kolektora, ale klient i sesje nie są jednolite na poziomie wszystkich konsumentów.
+
+### Incydent
+
+- 21.12 około 13:07 CET: 63 nieudane przebiegi garderoby; ostatni kompletny 20.12 o 22:07 CET. Edge: HTML 403 Cloudflare z identyfikatorem `cf-ray`; fallback GitHub i ręczne odświeżanie również napotkały 403. W badanym 14-dniowym oknie: 495 odpowiedzi 403.
+- Storefront odnotował udany przebieg 21.12 około 13:32 CET; to nie dowodzi zdrowia pozostałych integracji.
+- Worker zdjęć miał weekendowe 403; dwa udane odnowienia sesji, ostatnie około 06:38 CET 21.12, nie były pełnym testem pobrania nowych zakupów. W chwili audytu wszystkie 12 zadań miało stan CAPTURED; ostatnie 11.12. Brakuje świeżego dowodu działania tej ścieżki end-to-end.
+- Wniosek: 403 oznacza odmowę dostępu, nie awarię HQ ani dowód wygaśnięcia tokena. Dokładna wewnętrzna reguła zabezpieczeń Vinted nie jest dostępna. Powielone klienty, niezależne sesje i rozproszone odpytywanie zwiększają koszt diagnozy i niespójność; nie dowodzą same w sobie przyczyny odmowy. Zmiana biblioteki nie gwarantuje usunięcia 403.
+
+## 2. Figurophobia — rzeczywista architektura upstream
+
+Źródło: [`figurophobia/vinted-mcp@8dd9623`](https://github.com/figurophobia/vinted-mcp/tree/8dd96238c67c134cfd0fe96305264089b00b62ed), kod MIT, eksperymentalna integracja nieoficjalna. Biblioteka Python + CLI + MCP stdio; jeden klient `Vinted`, sesja i metody API; serwer MCP serializuje operacje blokadą. Narzędzia zapisu i checkout są domyślnie ukryte. Zastrzeżenie: endpointy badane głównie dla rynku hiszpańskiego; zgodność PL wymaga dowodu. Sam kod upstream jest bezpłatny, nie jest gwarancją dostępu ani SLA.
+
+```mermaid
+flowchart LR
+  A[CLI] --> C[Python Vinted client]
+  B[MCP stdio: 60 narzędzi] --> C
+  S[Konfiguracja sesji] --> C
+  C --> D[HTTP / modele / walidacja]
+  D --> E[Vinted web API]
+```
+
+Referencje: [`mcp_server.py`](https://github.com/figurophobia/vinted-mcp/blob/8dd96238c67c134cfd0fe96305264089b00b62ed/vinted_mcp/mcp_server.py), [`LICENSE`](https://github.com/figurophobia/vinted-mcp/blob/8dd96238c67c134cfd0fe96305264089b00b62ed/LICENSE). Nie instalujemy niezrecenzowanego kodu na komputerze Miki; pin SHA, audyt zależności, licencji, testy kontraktu. Zachowujemy informację o prawach autorskich przy dystrybucji kodu MIT.
+
+## 3. Docelowy system HQ
+
+```mermaid
+flowchart TD
+  A[HQ: Vinted Center / ręcznie] --> B[Owner-auth Edge API]
+  C[Harmonogram / Gmail photo jobs] --> D[Supabase kolejka: zadanie + lease + idempotency]
+  B --> D
+  D --> E[Python Gateway 2: jeden punkt dostępu]
+  E --> F[Polityka uprawnień, schema, limit, circuit breaker]
+  F --> G[Adapter Figurophobia: przypięta wersja]
+  G -->|jedynie autoryzowany dostęp| H[Vinted]
+  F --> I[Sandbox: deterministyczne fixture / symulacje]
+  E --> J[Zweryfikowane odczyty i status zdrowia]
+  J --> K[Snapshot garderoby / projekcja]
+  K --> L[HQ garderoba]
+  K --> M[Storefront read model]
+  J --> N[Zdjęcia zakupów: prywatny storage]
+  J --> O[Cache pozostałych domen / Vinted Center]
+  N --> P[DEN: kontrolowane, istniejące powiązania]
+  K --> P
+  Q[Gmail ingest: niezależny] --> P
+  Q --> D
+```
+
+Gateway jest logicznym jedynym punktem wejścia, nie publicznym serwerem MCP ani dodatkową płatną usługą. Worker korzysta z istniejących GitHub Actions (wykonanie i harmonogram) oraz Supabase (trwała koordynacja, RLS, lease, metryki, sekret po stronie serwera). Jeden adapter i polityka; wiele procesów nie może oznaczać wielu niezależnych limiterów. Nie zastępujemy HQ, Supabase, DEN ani Gmail. Storefront przestaje sam pobierać Vinted i korzysta z kompletnej zweryfikowanej projekcji. W trybie degradacji ostatni poprawny snapshot pozostaje widoczny z czasem i ostrzeżeniem, nie zamienia się w pusty katalog.
+
+### Kontrakt i bezpieczeństwo
+
+- Oddzielne schematy zadania, próby, rezultatu, stanu dostępu i kompletności; request ID, capability, scope, upstream revision, source timestamps, schema version. Żadnych tokenów, treści rozmów ani danych płatniczych w logach.
+- Idempotency key + lease z wygasaniem i fencing token; atomowe publikowanie wyłącznie pełnego snapshotu; testy wyścigu, powtórnego dostarczenia oraz timeout po stronie serwera. Wszystkie migracje DB addytywne, service-role tylko na serwerze, właściciel HQ autoryzowany przed enqueue/read.
+- 401: wymagane odnowienie uprawnionej sesji; 403: zatrzymanie wspólnych żądań dla dotkniętego zakresu do jawnego potwierdzenia dostępu, bez automatycznych prób obchodzenia odmowy; 429: respektowanie Retry-After; błędy sieciowe/5xx: ograniczone ponowienia odczytów, jitter dopiero w workerze; po nieznanym wyniku zapisu brak automatycznych retry. Oddzielny stan zdrowia od statusu zadania.
+- Weryfikacja rzeczywistego konta, waluty PLN/rynków, kompletności paginacji i typu kolekcji. Brak ogłoszenia nie oznacza sprzedaży. Resolver, wykluczenia REC, immutable DEN i pochodzenie danych pozostają bez zmian. Nie pobieramy prywatnych danych poza uzasadnionym zakresem.
+- Dozwolony dostęp do platformy to warunek live. Nie stosujemy proxy rotacyjnych, ukrywania automatyzacji czy obchodzenia odmów. Zwykła zgoda użytkownika HQ nie zastępuje uprawnienia nadanego przez Vinted. Brak uprawnionej ścieżki oznacza tryb offline, ręczny import lub oficjalny proces integracyjny. MIT nie legalizuje dostępu do platformy.
+- Dane z Vinted są niezaufane; UI tekstowo escapuje opis/wiadomości, nie wykonuje osadzonych instrukcji. Ochrona SSRF i limit rozmiaru/typu zdjęć, walidacja redirectów; prywatne signed URLs, deduplikacja hash, deterministyczna kolejność max 3 zdjęć dla dotychczasowego DEN.
+
+## 4. Pełny zakres Figurophobia: 60 narzędzi
+
+Katalog nie oznacza 60 aktywnych operacji live. Wszystkie mają zostać ujęte w kontrakcie i testowym API Explorer. Odczyty uruchamiamy wyłącznie po weryfikacji dostępu, a modyfikacje wymagają odrębnych uprawnień, jawnej akcji użytkownika i oceny skutków. Automatyzacje i checkout w tym wdrożeniu mają bezpieczną demonstrację, nie automatyczne działanie na koncie.
+
+| Obszar | Narzędzia | Docelowa dostępność |
+|---|---|---|
+| Konto, status | `session_status`, `whoami`, `wallet` | odczyt; dane wrażliwe tylko właściciel |
+| Marketplace Explorer | `search`, `search_filters`, `suggest`, `list_categories`, `suggest_category`, `find_brand`, `find_city`, `listing_options`, `get_item`, `similar_items`, `get_seller`, `seller_items` | odczyt |
+| Garderoba i aktywność | `my_items`, `list_favorites`, `list_item_likers`, `item_stats`, `list_saved_searches` | odczyt |
+| Inbox, oferty, alerty | `list_inbox`, `get_conversation`, `get_offer_status`, `unread_count`, `list_notifications`, `get_offer_constraints` | odczyt |
+| Zakupy i sprzedaż | `list_purchases`, `list_sales`, `get_transaction` | odczyt |
+| Interakcje | `set_favorite`, `toggle_follow`, `send_message`, `send_offer`, `respond_offer`, `counter_offer`, `offer_to_liker`, `mark_conversation_read`, `delete_message`, `delete_conversation` | sandbox; ewentualnie ręczna akcja po odrębnej autoryzacji |
+| Listing Studio | `publish_item`, `publish_draft`, `update_draft`, `edit_item`, `pause_item`, `reserve_item`, `delete_item`, `delete_draft` | sandbox; ewentualnie jawna autoryzacja |
+| Ustawienia | `save_search`, `update_profile`, `block_user`, `set_holiday_mode`, `set_bundle_discounts` | sandbox; ewentualnie jawna autoryzacja |
+| Automations Lab | `message_all_likers`, `listing_from_photos`, `negotiate_offer`, `relist_item` | symulacja, bez masowych automatycznych akcji |
+| Checkout | `pickup_points`, `checkout_prepare`, `checkout_pay`, `checkout_status` | sandbox; płatność finalizuje Miki w normalnym Vinted |
+
+Rozliczenie: 29 odczytów, 23 modyfikacje bezpośrednie, 4 automatyzacje, 4 checkout = 60. `pickup_points` pozostaje w strefie checkout, zgodnie z rejestrem upstream. Wzorzec testu per capability: wejście, rezultat, błędy, stan dostępu, brak niepożądanych efektów; dla operacji zapisu dodatkowo podgląd skutku, ponowienie i nieznany wynik.
+
+## 5. Co zobaczy Miki
+
+Nie zmieniamy logiki prowadzenia biznesu. Vinted Center dodaje: Overview; Connection Health (ostatni udany pełny odczyt, stan zakresu, ostatni błąd, kolejka i źródło); Marketplace Explorer; My Listings; Purchases (import zdjęć i powiązania DEN); Sales; Inbox & Offers; Notifications; Listing Studio; Account/Wallet; Automation Lab; API Explorer ze wszystkimi 60 pozycjami i rozróżnieniem LIVE / SANDBOX / BLOCKED / NOT IMPLEMENTED. Dotychczasowe przyciski odświeżania wywołują tę samą kolejkę co automat. Przy 403 użytkownik dostaje sensowny komunikat o dostępie, nie zielony status na podstawie samego uruchomienia joba. Nie musi obsługiwać MCP ani terminala.
+
+## 6. Harmonogram etapów i bramki
+
+| Etap | Praca Codex | Warunek przejścia |
+|---|---|---|
+| 0. Baseline | plan, inwentaryzacja obecnego kodu/logów, przypięty upstream | wykonany audyt, zatwierdzenie Miki |
+| 1. Fundament | izolowana gałąź, rejestr 60, bezpieczna polityka, contract tests, fixture sandbox | wszystkie testy, zero ruchu Vinted i zmian produkcji |
+| 2. Adapter i dane | audyt upstream, schemas per capability, adapter, paginacja i normalizacja, kolejka Supabase/RLS, trwały breaker, idempotency, trace | staging, audyt dostępu i bezpieczeństwa, testy kontraktu, awarii i wyścigów |
+| 3. Priorytet operacyjny | garderoba, ręczne i auto odświeżanie, zdjęcia zakupów, storefront; integracja Gmail bez zmian semantyki DEN | porównanie snapshotów, zdjęć max 3 i powiązań; brak zmian DEN z niepełnych danych |
+| 4. Vinted Center | UI wszystkich domen, testy 60 narzędzi w odpowiednich trybach, bezpieczny API Explorer, observability | testy UI, uprawnienia, brak ukrytych efektów, prawdziwe etykiety trybu |
+| 5. Shadow | min. 72 h obserwacji autoryzowanych odczytów, bez podwójnego publikowania; limit łącznego ruchu i prób | zero utraty danych, brak błędnych statusów i duplikatów, poprawne manual/auto, pełne testy zdjęć zakupów, uzgodnienie porównań; brak świeżego zakupu wymaga fixture + realnego uprawnionego testu istniejącego zakupu |
+| 6. Cutover | flagi per consumer, pojedynczy writer, najpierw garderoba, potem zdjęcia, potem storefront, monitorowanie | aktualny stan, sprawdzony rollback i zgodność zakresu dostępu |
+| 7. Retirement | po stabilizacji wycofanie starych wywołań, aktualizacja AI_README/runbook, alerty, monitoring zależności | żadnych bezpośrednich rozproszonych klientów, odzyskiwanie i procedura zmian wersji |
+
+Nie ma obietnicy daty cutover bez pozytywnego testu dostępu. Przy 403 w shadow zatrzymujemy dany zakres, zachowujemy dane i diagnozujemy. Nie podwajamy ruchu w celu porównania; używamy snapshotów referencyjnych, fixture i kontrolowanych prób. Próg 72 h to decyzja inżynierska, nie gwarancja niezawodności.
+
+## 7. Odpowiedzialności, środki i ryzyka
+
+**Codex:** wszystkie prace techniczne, testy, draft PR, audyt zależności, telemetryka, udokumentowany rollback, weryfikacja środowiska; uporządkowanie istniejących jobów. **Miki:** zatwierdzenie wykonane; tylko jeśli konieczne — potwierdzenie dostępu w dozwolonej ścieżce i ocena nowego Vinted Center. Żadnego przekazywania hasła, kodu jednorazowego czy cookies w czacie. Dodatkowe wydatki, operacje na koncie i płatności wymagają oddzielnej zgody. Nie wymagam od Miki ręcznego zarządzania harmonogramami.
+
+| Ryzyko | Reakcja |
+|---|---|
+| Vinted odmówi 403 niezależnie od biblioteki | circuit breaker, zachowanie danych, ocena oficjalnej/uprawnionej ścieżki, ręczny import w razie potrzeby |
+| Różnica rynku PL vs ES albo zmiana endpointów | pin, fixtures, kontrakt i jawny status unsupported |
+| Free tier GitHub Actions / Supabase | zmierzyć aktualne limity i zużycie przed cutover; brak nowych płatnych usług |
+| Uszkodzenie DEN / błędne oznaczenie sprzedaży | atomowy pełny snapshot, konserwatywny resolver, staging, backup, rollback |
+| Duplikaty zdjęć / zadania zawieszone | lease, idempotency, jawna kolejka i deduplikacja |
+| Dublowanie płatności, usunięcie listingu, spam | brak live checkout i masowych automatyzacji, testy sandbox; nie ponawiać nieznanego zapisu |
+| Ujawnienie sesji, prywatnych zdjęć lub wiadomości | sejf sekretów, owner auth, RLS, minimum danych, redakcja logów |
+| Awaria nowego adaptera | przełączenie flag na ostatni dobry model read-only; stary runner tylko gdy dostęp dozwolony; bez destrukcyjnego rollback DB |
+
+## 8. Definicja ukończenia
+
+Nie uznajemy sukcesu na podstawie samego HTTP 200 lub zielonego workflow. Wdrożenie jest skończone po przejściu etapów 1–7, w tym rzeczywistych testach dozwolonego dostępu, potwierdzonych kompletnych snapshotach i zdjęciach, testach 60 funkcji w odpowiednich trybach oraz po tym, jak każdy konsument korzysta z Gateway. Wersja upstream, stany funkcji i procedura odzyskiwania muszą być jawne. Aktualny stan rozpoczęcia: zatwierdzony plan i rozpoczęcie etapu 1; żaden cutover nie nastąpił.
