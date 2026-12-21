@@ -67,7 +67,14 @@ class AuthorizedWardrobeSource:
         if seller_id!=self._seller:raise ValueError('seller scope mismatch')
         path=f'/api/v2/wardrobe/{seller_id}/items'
         params=urlencode({'page':number,'per_page':96,'order':'newest_first','time':self._anchor})
-        req=Request(HOST+path+'?'+params,headers={'Accept':'application/json','User-Agent':'FADEWELL-Gateway/2.0',self.credential.header:self.credential.value},method='GET')
+        return self._get(path+'?'+params)
+
+    def identity(self)->Reply:
+        """Fixed account identity endpoint, not a public profile or a JWT claim."""
+        return self._get('/api/v2/users/current')
+
+    def _get(self,path:str)->Reply:
+        req=Request(HOST+path,headers={'Accept':'application/json','User-Agent':'FADEWELL-Gateway/2.0',self.credential.header:self.credential.value},method='GET')
         try:
             with self._opener.open(req,timeout=TIMEOUT) as response:
                 status=response.status
@@ -81,7 +88,7 @@ class AuthorizedWardrobeSource:
                 return Reply(200,json.loads(body))
         except HTTPError as exc:
             # Never log response body or authentication header. No fallback.
-            try:return Reply(exc.code,None,_retry_after(exc.headers.get('Retry-After')))
+            try:return Reply(exc.code,None,_retry_after((exc.headers or {}).get('Retry-After')))
             finally:exc.close()
         except (URLError,TimeoutError,OSError) as exc:
             raise ReadFailed(None) from None
