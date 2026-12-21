@@ -1,0 +1,133 @@
+-- Gateway v2 PostgreSQL 17 review draft. NOT a Supabase migration.
+-- Never execute against production; test in disposable PostgreSQL first.
+-- No dependencies on DEN tables, existing collector or Gmail ingestion.
+begin;
+
+create table public.hq_vg2_scopes (
+  scope text primary key check (length(scope) between 1 and 128),
+  health text not null default 'unknown' check (health in ('unknown','healthy','auth_required','access_denied','rate_limited','temporary_error','invalid_response')),
+  blocked boolean not null default false,
+  release_at timestamptz,
+  last_success timestamptz,
+  last_error timestamptz,
+  generation bigint not null default 0
+);
+
+create table public.hq_vg2_jobs (
+  id uuid primary key default gen_random_uuid(),
+  scope text not null references public.hq_vg2_scopes(scope),
+  capability text not null check (capability in (
+    'session_status','whoami','search','search_filters','suggest','list_categories','suggest_category','find_brand','find_city','listing_options','get_item','similar_items','get_seller','seller_items','my_items','list_favorites','list_inbox','get_conversation','get_offer_status','list_item_likers','item_stats','unread_count','list_notifications','list_purchases','list_sales','get_transaction','wallet','list_saved_searches','get_offer_constraints')),
+  work_key text not null check (length(work_key) between 1 and 128),
+  state text not null default 'queued' check (state in ('queued','running','done','failed')),
+  created_at timestamptz not null default clock_timestamp(),
+  next_at timestamptz not null default clock_timestamp(),
+  attempts integer not null default 0 check (attempts between 0 and 3),
+  token uuid,
+  expires_at timestamptz,
+  error text,
+  check ((state = 'running' and token is not null and expires_at is not null) or
+         (state <> 'running' and token is null and expires_at is null))
+);
+create unique index hq_vg2_active_work on public.hq_vg2_jobs(scope,capability,work_key) where state in ('queued','running');
+create unique index hq_vg2_running_scope on public.hq_vg2_jobs(scope) where state='running';
+create index hq_vg2_ready on public.hq_vg2_jobs(scope,next_at,created_at,id) where state='queued';
+
+create table public.hq_vg2_requests (
+  scope text not null references public.hq_vg2_scopes(scope),
+  request_key text not null check (length(request_key) between 1 and 128),
+  job_id uuid not null references public.hq_vg2_jobs(id),
+  capability text not null,
+  work_key text not null,
+  primary key(scope,request_key)
+);
+
+alter table public.hq_vg2_scopes enable row level security;
+alter table public.hq_vg2_jobs enable row level security;
+alter table public.hq_vg2_requests enable row level security;
+-- No browser policies: owner-authenticated Edge will eventually expose only
+-- a redacted projection. Trusted service-role only, never on a client.
+revoke all on public.hq_vg2_scopes,public.hq_vg2_jobs,public.hq_vg2_requests from public,anon,authenticated;
+grant select,insert,update on public.hq_vg2_scopes,public.hq_vg2_jobs,public.hq_vg2_requests to service_role;
+
+-- All transitions acquire the same scope row first. No remote request while
+-- DB transaction is open. Unique indexes are additional integrity fences.
+create function public.hq_vg2_enqueue(p_scope text,p_capability text,p_work_key text,p_request_key text)
+returns uuid language plpgsql security invoker set search_path = '' as $$
+declare existing public.hq_vg2_requests%rowtype; job uuid;
+begin
+  insert into public.hq_vg2_scopes(scope) values(p_scope) on conflict do nothing;
+  perform 1 from public.hq_vg2_scopes where scope=p_scope for update;
+  select * into existing from public.hq_vg2_requests where scope=p_scope and request_key=p_request_key;
+  if found then
+    if existing.capability is distinct from p_capability or existing.work_key is distinct from p_work_key then
+      raise exception 'idempotency key conflict';
+    end if;
+    return existing.job_id;
+  end if;
+  select id into job from public.hq_vg2_jobs where scope=p_scope and capability=p_capability and work_key=p_work_key and state in ('queued','running');
+  if not found then
+    insert into public.hq_vg2_jobs(scope,capability,work_key) values(p_scope,p_capability,p_work_key) returning id into job;
+  end if;
+  insert into public.hq_vg2_requests(scope,request_key,job_id,capability,work_key) values(p_scope,p_request_key,job,p_capability,p_work_key);
+  return job;
+end $$;
+
+create function public.hq_vg2_claim(p_scope text,p_ttl integer default 120)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare s public.hq_vg2_scopes%rowtype; j public.hq_vg2_jobs%rowtype; t timestamptz;
+begin
+  if p_ttl is null or p_ttl not between 1 and 900 then raise exception 'invalid lease duration'; end if;
+  select * into s from public.hq_vg2_scopes where scope=p_scope for update;
+  if not found then return null; end if;
+  t := clock_timestamp();
+  if s.blocked then
+    if s.health not in ('rate_limited','temporary_error') or s.release_at is null or s.release_at>t then return null; end if;
+    update public.hq_vg2_scopes set health='unknown',blocked=false,release_at=null where scope=p_scope;
+  end if;
+  select * into j from public.hq_vg2_jobs where scope=p_scope and state='running';
+  if found then
+    if j.expires_at<=t then
+      update public.hq_vg2_jobs set state='failed',error='lease_expired',token=null,expires_at=null where id=j.id;
+      update public.hq_vg2_scopes set health='temporary_error',blocked=true,release_at=null,last_error=t,generation=generation+1 where scope=p_scope;
+    end if;
+    return null;
+  end if;
+  select * into j from public.hq_vg2_jobs where scope=p_scope and state='queued' and next_at<=t order by created_at,id limit 1;
+  if not found then return null; end if;
+  update public.hq_vg2_jobs set state='running',attempts=attempts+1,token=gen_random_uuid(),expires_at=t+make_interval(secs=>p_ttl) where id=j.id returning * into j;
+  return jsonb_build_object('id',j.id,'scope',j.scope,'capability',j.capability,'work_key',j.work_key,'token',j.token,'attempt',j.attempts,'expires_at',j.expires_at);
+end $$;
+
+-- Contract-only completion; BEFORE live enablement, atomically stage a
+-- validated payload inside this same fenced transaction. No data persisted here.
+create function public.hq_vg2_finish(p_scope text,p_job uuid,p_token uuid,p_http_status integer,p_valid_complete_read boolean default false,p_retry_after integer default null)
+returns boolean language plpgsql security invoker set search_path = '' as $$
+declare s public.hq_vg2_scopes%rowtype; j public.hq_vg2_jobs%rowtype; t timestamptz;
+  h text; timed_block boolean; latch boolean; retry boolean; delay_seconds integer;
+begin
+  select * into s from public.hq_vg2_scopes where scope=p_scope for update;
+  if not found or s.blocked then return false; end if;
+  t:=clock_timestamp();
+  select * into j from public.hq_vg2_jobs where id=p_job and scope=p_scope and state='running' and token=p_token and expires_at>t;
+  if not found then return false; end if;
+  h:=case when p_http_status=403 then 'access_denied' when p_http_status=401 then 'auth_required'
+    when p_http_status=429 then 'rate_limited' when p_http_status is null or p_http_status between 500 and 599 then 'temporary_error'
+    when p_http_status between 200 and 299 and p_valid_complete_read is true then 'healthy' else 'invalid_response' end;
+  if h='healthy' then
+    update public.hq_vg2_jobs set state='done',error=null,token=null,expires_at=null where id=j.id;
+    update public.hq_vg2_scopes set health=h,last_success=t where scope=p_scope;
+    return true;
+  end if;
+  timed_block:=h in ('rate_limited','temporary_error');
+  latch:=h in ('access_denied','auth_required') or timed_block;
+  retry:=timed_block and j.attempts<3;
+  delay_seconds:=case when h='rate_limited' then greatest(60,case when p_retry_after>=0 then p_retry_after else 900 end) else 60*j.attempts end;
+  update public.hq_vg2_jobs set state=case when retry then 'queued' else 'failed' end,error=h,next_at=t+make_interval(secs=>delay_seconds),token=null,expires_at=null where id=j.id;
+  update public.hq_vg2_scopes set health=h,blocked=latch,release_at=case when timed_block then t+make_interval(secs=>delay_seconds) else null end,last_error=t,generation=generation+1 where scope=p_scope;
+  return true;
+end $$;
+
+revoke all on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) from public,anon,authenticated;
+grant execute on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) to service_role;
+commit;
