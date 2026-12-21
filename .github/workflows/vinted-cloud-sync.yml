@@ -13,6 +13,7 @@ on:
           - watchdog
           - degraded
           - gateway-identity
+          - gateway-cache-identity
 
 permissions:
   contents: read
@@ -64,3 +65,26 @@ jobs:
           HQ_VG2_AUTH_SECRET: ${{ secrets.VINTED_GATEWAY_READ_CREDENTIAL }}
           VINTED_USER_ID: '271911480'
         run: python3 cloud/vinted_identity_probe.py
+
+  gateway-cache-identity:
+    if: ${{ github.ref_name == 'codex/vinted-gateway-v2-foundation-20261221' && inputs.mode == 'gateway-cache-identity' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: actions/cache/restore@v4
+        id: existing-cache
+        with:
+          path: .vinted-session.enc
+          key: vinted-buyer-session-50736726914
+      - run: pip install --disable-pip-version-check cryptography==50.0.2
+      - name: Validate existing sealed authorized session (no refresh or publication)
+        env:
+          HQ_VG2_CACHE_PROBE_ENABLED: 'true'
+          HQ_VG2_CACHE_FILE: .vinted-session.enc
+          HQ_VG2_CACHE_KEY: ${{ secrets.VINTED_BUYER_COOKIE }}
+          VINTED_USER_ID: '271911480'
+        run: python3 cloud/vinted_cached_session_probe.py
