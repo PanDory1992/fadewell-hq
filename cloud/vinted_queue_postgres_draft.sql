@@ -55,7 +55,28 @@ create table public.hq_vg2_snapshot_items (
   price numeric not null check (price>=0 and price<'Infinity'::numeric),
   currency text not null check (currency='PLN'),
   status text not null check (status in ('active','hidden','reserved','draft','under_review','sold','unknown')),
+  title text check(length(title)<=1000),
+  views integer check(views>=0),
+  favourites integer check(favourites>=0),
+  visible boolean,
+  photo_url text check(length(photo_url)<=4096 and photo_url ~ '^https://images[0-9]*\.vinted\.net(/|:443/)'),
+  condition_label text check(length(condition_label)<=200),
   primary key(job_id,listing_id)
+);
+
+-- Photo manifests only; byte objects are staged in a separately authorized
+-- private bucket. Never link to the canonical DEN tables in this draft.
+create table public.hq_vg2_photo_items (
+  job_id uuid not null references public.hq_vg2_jobs(id),
+  transaction_id text not null check(transaction_id ~ '^[0-9]+$'),
+  listing_id text not null check(listing_id ~ '^[0-9]+$'),
+  den_id text not null check(den_id ~ '^DEN-[0-9]+$'),
+  ordinal integer not null check(ordinal between 1 and 3),
+  sha256 text not null check(sha256 ~ '^[a-f0-9]{64}$'),
+  mime text not null check(mime in ('image/jpeg','image/png','image/webp')),
+  bytes integer not null check(bytes between 1 and 12582912),
+  object_key text not null,
+  primary key(job_id,listing_id,ordinal), unique(job_id,listing_id,sha256), unique(job_id,object_key)
 );
 
 alter table public.hq_vg2_scopes enable row level security;
@@ -63,12 +84,15 @@ alter table public.hq_vg2_jobs enable row level security;
 alter table public.hq_vg2_requests enable row level security;
 alter table public.hq_vg2_snapshots enable row level security;
 alter table public.hq_vg2_snapshot_items enable row level security;
+alter table public.hq_vg2_photo_items enable row level security;
 -- No browser policies: owner-authenticated Edge will eventually expose only
 -- a redacted projection. Trusted service-role only, never on a client.
 revoke all on public.hq_vg2_scopes,public.hq_vg2_jobs,public.hq_vg2_requests from public,anon,authenticated;
 grant select,insert,update on public.hq_vg2_scopes,public.hq_vg2_jobs,public.hq_vg2_requests to service_role;
 revoke all on public.hq_vg2_snapshots,public.hq_vg2_snapshot_items from public,anon,authenticated;
 grant select,insert on public.hq_vg2_snapshots,public.hq_vg2_snapshot_items to service_role;
+revoke all on public.hq_vg2_photo_items from public,anon,authenticated;
+grant select,insert on public.hq_vg2_photo_items to service_role;
 
 -- All transitions acquire the same scope row first. No remote request while
 -- DB transaction is open. Unique indexes are additional integrity fences.
@@ -93,7 +117,7 @@ begin
   return job;
 end $$;
 
-create function public.hq_vg2_claim(p_scope text,p_ttl integer default 120,p_capability text default null)
+create function public.hq_vg2_claim(p_scope text,p_ttl integer default 120,p_capability text default null,p_work_key text default null)
 returns jsonb language plpgsql security invoker set search_path = '' as $$
 declare s public.hq_vg2_scopes%rowtype; j public.hq_vg2_jobs%rowtype; t timestamptz;
 begin
@@ -113,7 +137,7 @@ begin
     end if;
     return null;
   end if;
-  select * into j from public.hq_vg2_jobs where scope=p_scope and state='queued' and next_at<=t and (p_capability is null or capability=p_capability) order by created_at,id limit 1;
+  select * into j from public.hq_vg2_jobs where scope=p_scope and state='queued' and next_at<=t and (p_capability is null or capability=p_capability) and (p_work_key is null or work_key=p_work_key) order by created_at,id limit 1;
   if not found then return null; end if;
   update public.hq_vg2_jobs set state='running',attempts=attempts+1,token=gen_random_uuid(),expires_at=t+make_interval(secs=>p_ttl) where id=j.id returning * into j;
   return jsonb_build_object('id',j.id,'scope',j.scope,'capability',j.capability,'work_key',j.work_key,'token',j.token,'attempt',j.attempts,'expires_at',j.expires_at);
@@ -147,6 +171,7 @@ begin
     when p_http_status between 200 and 299 and p_valid_complete_read is true then 'healthy' else 'invalid_response' end;
   if h='healthy' then
     if j.capability='my_items' and not exists(select 1 from public.hq_vg2_snapshots where job_id=j.id) then return false; end if;
+    if j.capability='get_transaction' and j.work_key like 'photo:%' and not exists(select 1 from public.hq_vg2_photo_items where job_id=j.id) then return false; end if;
     update public.hq_vg2_jobs set state='done',error=null,token=null,expires_at=null where id=j.id;
     update public.hq_vg2_scopes set health=h,last_success=t where scope=p_scope;
     return true;
@@ -157,6 +182,34 @@ begin
   delay_seconds:=case when h='rate_limited' then greatest(60,case when p_retry_after>=0 then p_retry_after else 900 end) else 60*j.attempts end;
   update public.hq_vg2_jobs set state=case when retry then 'queued' else 'failed' end,error=h,next_at=t+make_interval(secs=>delay_seconds),token=null,expires_at=null where id=j.id;
   update public.hq_vg2_scopes set health=h,blocked=latch,release_at=case when timed_block then t+make_interval(secs=>delay_seconds) else null end,last_error=t,generation=generation+1 where scope=p_scope;
+  return true;
+end $$;
+
+create function public.hq_vg2_stage_photos(p_scope text,p_job uuid,p_token uuid,p_transaction text,p_den_ids text[],p_items jsonb)
+returns boolean language plpgsql security invoker set search_path = '' as $$
+declare s public.hq_vg2_scopes%rowtype; j public.hq_vg2_jobs%rowtype; e jsonb; ext text; total bigint;
+begin
+  select * into s from public.hq_vg2_scopes where scope=p_scope for update;
+  if not found or s.blocked then return false; end if;
+  select * into j from public.hq_vg2_jobs where id=p_job and scope=p_scope and capability='get_transaction' and work_key='photo:'||p_transaction and state='running' and token=p_token and expires_at>clock_timestamp();
+  if not found then return false; end if;
+  if p_transaction is null or p_transaction !~ '^[0-9]+$' or coalesce(cardinality(p_den_ids),0) not between 1 and 10 or jsonb_typeof(p_items) is distinct from 'array' then raise exception 'invalid photo envelope'; end if;
+  if jsonb_array_length(p_items) not between 1 and 30 then raise exception 'invalid photo count'; end if;
+  for e in select value from jsonb_array_elements(p_items) loop
+    ext:=case e->>'mime' when 'image/jpeg' then 'jpg' when 'image/png' then 'png' when 'image/webp' then 'webp' else null end;
+    if ext is null or e->>'key' is distinct from ('vg2/'||p_job::text||'/'||(e->>'listing_id')||'/'||(e->>'sha256')||'.'||ext) then raise exception 'invalid private object key'; end if;
+    insert into public.hq_vg2_photo_items(job_id,transaction_id,listing_id,den_id,ordinal,sha256,mime,bytes,object_key)
+    values(p_job,p_transaction,e->>'listing_id',e->>'den_id',(e->>'ordinal')::integer,e->>'sha256',e->>'mime',(e->>'bytes')::integer,e->>'key');
+  end loop;
+  select sum(bytes) into total from public.hq_vg2_photo_items where job_id=p_job;
+  if total>41943040 or (select count(distinct den_id) from public.hq_vg2_photo_items where job_id=p_job)<>cardinality(p_den_ids) or
+    exists(select 1 from public.hq_vg2_photo_items where job_id=p_job and not(den_id=any(p_den_ids))) or
+    exists(select 1 from unnest(p_den_ids) x where x is null or not exists(select 1 from public.hq_vg2_photo_items where job_id=p_job and den_id=x)) or
+    exists(select 1 from public.hq_vg2_photo_items where job_id=p_job group by den_id having count(distinct listing_id)<>1) or
+    exists(select 1 from public.hq_vg2_photo_items where job_id=p_job group by listing_id having count(distinct den_id)<>1 or min(ordinal)<>1 or max(ordinal)<>count(*)) then
+    raise exception 'incomplete or ambiguous photo manifest';
+  end if;
+  if not public.hq_vg2_finish(p_scope,p_job,p_token,200,true,null) then raise exception 'stale photo lease'; end if;
   return true;
 end $$;
 
@@ -184,17 +237,20 @@ begin
        (elem->>'price') !~ '^[0-9]+(\.[0-9]{1,2})?$' or elem->>'currency' is distinct from 'PLN' or elem->>'status' is null then
       raise exception 'invalid normalized listing';
     end if;
-    insert into public.hq_vg2_snapshot_items(job_id,listing_id,price,currency,status)
-      values(p_job,(elem->>'id')::bigint,(elem->>'price')::numeric,elem->>'currency',elem->>'status');
+    if coalesce(jsonb_typeof(elem->'title'),'null') not in ('string','null') or coalesce(jsonb_typeof(elem->'views'),'null') not in ('number','null') or coalesce(jsonb_typeof(elem->'favourites'),'null') not in ('number','null') or coalesce(jsonb_typeof(elem->'visible'),'null') not in ('boolean','null') or coalesce(jsonb_typeof(elem->'photo_url'),'null') not in ('string','null') or coalesce(jsonb_typeof(elem->'condition_label'),'null') not in ('string','null') then raise exception 'invalid staged metadata'; end if;
+    insert into public.hq_vg2_snapshot_items(job_id,listing_id,price,currency,status,title,views,favourites,visible,photo_url,condition_label)
+      values(p_job,(elem->>'id')::bigint,(elem->>'price')::numeric,elem->>'currency',elem->>'status',elem->>'title',(elem->>'views')::integer,(elem->>'favourites')::integer,(elem->>'visible')::boolean,elem->>'photo_url',elem->>'condition_label');
   end loop;
   if not public.hq_vg2_finish(p_scope,p_job,p_token,200,true,null) then raise exception 'stale staging lease'; end if;
   return true;
 end $$;
 
-revoke all on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer,text),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) from public,anon,authenticated;
-grant execute on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer,text),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) to service_role;
+revoke all on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer,text,text),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) from public,anon,authenticated;
+grant execute on function public.hq_vg2_enqueue(text,text,text,text),public.hq_vg2_claim(text,integer,text,text),public.hq_vg2_finish(text,uuid,uuid,integer,boolean,integer) to service_role;
 revoke all on function public.hq_vg2_stage_wardrobe(text,uuid,uuid,bigint,timestamptz,integer,jsonb) from public,anon,authenticated;
 grant execute on function public.hq_vg2_stage_wardrobe(text,uuid,uuid,bigint,timestamptz,integer,jsonb) to service_role;
 revoke all on function public.hq_vg2_permit_read(text,uuid,uuid,integer) from public,anon,authenticated;
 grant execute on function public.hq_vg2_permit_read(text,uuid,uuid,integer) to service_role;
+revoke all on function public.hq_vg2_stage_photos(text,uuid,uuid,text,text[],jsonb) from public,anon,authenticated;
+grant execute on function public.hq_vg2_stage_photos(text,uuid,uuid,text,text[],jsonb) to service_role;
 commit;
