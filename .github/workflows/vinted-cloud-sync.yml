@@ -60,7 +60,7 @@ jobs:
       - name: Verify separately authorized account identity (no publication)
         env:
           HQ_VG2_AUTH_READ_ENABLED: 'true'
-          HQ_VG2_AUTH_MODE: ${{ vars.VINTED_GATEWAY_READ_AUTH_MODE }}
+          HQ_VG2_AUTH_MODE: session_cookie
           HQ_VG2_AUTH_SECRET: ${{ secrets.VINTED_GATEWAY_READ_CREDENTIAL }}
           VINTED_USER_ID: '271911480'
         run: python3 cloud/vinted_identity_probe.py
