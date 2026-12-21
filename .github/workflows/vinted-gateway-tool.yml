@@ -1,0 +1,32 @@
+name: Vinted Gateway Tools
+
+# Started by the owner-only Edge function hq-vinted-tools. Drains the queue
+# hq_vinted_gateway_calls with the pinned figurophobia/vinted-mcp tools.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One writer of the Gateway account session across all workflows.
+  group: vinted-gateway-session
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install --disable-pip-version-check requests -r cloud/gateway_v2_test_deps/requirements-upstream.txt
+      - name: Run queued Vinted Center calls (results stay in HQ, never in logs)
+        working-directory: cloud
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
+        run: python vinted_gateway_tools.py
