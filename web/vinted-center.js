@@ -25,9 +25,14 @@ async function invoke(body) {
 async function loadHealth() {
   try {
     const h = await invoke({action: 'health'});
-    const s = h.session;
-    $('sessionState').textContent = s ? 'Połączona' : 'Brak sesji';
-    $('sessionNote').textContent = s ? `Token odświeżony ${dateTime(s.refreshed_at)}; ważny bez użycia ok. 7 dni (do ${dateTime(new Date(new Date(s.refreshed_at).getTime() + 7 * 864e5))}). Upstream ${String(s.upstream).slice(0, 7)}.` : 'Zaloguj sesję Gateway (RUN_VINTED_GATEWAY_LOGIN.cmd).';
+    const s = h.session, check = h.last_whoami;
+    const expiresAt = s ? new Date(new Date(s.refreshed_at).getTime() + 7 * 864e5) : null;
+    const rejected = check && check.state === 'FAILED' && /401|sesj|session|revok/i.test(check.error || '');
+    const expired = expiresAt && expiresAt < new Date();
+    $('sessionState').textContent = !s ? 'Brak sesji' : (rejected || expired) ? 'Wymaga ponownego logowania' : 'Połączona';
+    $('sessionNote').textContent = s ? `Token odświeżony ${dateTime(s.refreshed_at)}; bez użycia ważny do ok. ${dateTime(expiresAt)}.${check ? ` Ostatnia kontrola konta: ${check.state === 'DONE' ? 'OK' : check.state} (${dateTime(check.finished_at)}).` : ''}` : 'Kliknij „Zaloguj ponownie do Vinted”.';
+    $('relogin').classList.toggle('secondary', !(rejected || expired || !s));
+    return h;
     const runs = h.collector_runs || [];
     const ok = runs.find(r => r.status === 'SUCCESS');
     $('lastRead').textContent = ok ? dateTime(ok.finished_at || ok.started_at) : '—';
@@ -120,8 +125,38 @@ function watch(id) {
   tick(); timer = setInterval(tick, 4000);
 }
 
+async function relogin() {
+  if (!confirm('Otworzyć logowanie do Vinted na tym komputerze? Nowa sesja zastąpi obecną sesję Gateway.')) return;
+  $('relogin').disabled = true; $('reloginNote').textContent = 'Tworzę jednorazowy bilet…';
+  try {
+    const before = (await invoke({action: 'health'})).session?.saved_at || '';
+    const t = await invoke({action: 'login_ticket'});
+    location.href = t.url;
+    $('reloginNote').textContent = 'Otwieram okno logowania na tym komputerze. Zaloguj się do Vinted; HQ odbierze sesję samo (bilet ważny 20 min).';
+    const started = Date.now();
+    clearInterval(timer);
+    timer = setInterval(async () => {
+      const h = await loadHealth();
+      if (h?.session?.saved_at && h.session.saved_at !== before && h.session.by === 'hq-relogin') {
+        $('reloginNote').textContent = 'Nowa sesja odebrana. Sprawdzam konto (whoami)…';
+        if (h.last_whoami && new Date(h.last_whoami.finished_at) > new Date(h.session.saved_at)) {
+          clearInterval(timer); $('relogin').disabled = false;
+          $('reloginNote').textContent = h.last_whoami.state === 'DONE' ? 'Gotowe: nowa sesja działa.' : `Sesja zapisana, ale kontrola konta: ${h.last_whoami.state} ${h.last_whoami.error || ''}`;
+          loadCalls();
+        }
+      } else if (Date.now() - started > 20 * 60 * 1000) {
+        clearInterval(timer); $('relogin').disabled = false;
+        $('reloginNote').textContent = 'Nie odebrano sesji w 20 minut. Spróbuj ponownie.';
+      }
+    }, 8000);
+  } catch (error) {
+    $('relogin').disabled = false; $('reloginNote').textContent = `Nie udało się: ${error.message}`;
+  }
+}
+
 if (await shell('vinted-center.html')) {
   $('app').hidden = false;
+  $('relogin').onclick = relogin;
   const bar = $('shortcuts');
   for (const [name, label, args] of SHORTCUTS) {
     const b = el('button', label, 'secondary');

@@ -22,7 +22,11 @@
   <div class="row-actions"><button id="login">Zaloguj przez GitHub</button><button id="logout" hidden class="secondary">Wyloguj</button><span id="status" class="muted small"></span></div>
   <section id="app" hidden>
     <div class="vc-grid">
-      <article class="card"><span class="muted small">Sesja Gateway</span><b class="big" id="sessionState">…</b><p class="muted small" id="sessionNote"></p></article>
+      <article class="card"><span class="muted small">Sesja Gateway</span><b class="big" id="sessionState">…</b><p class="muted small" id="sessionNote"></p>
+        <div class="row-actions"><button id="relogin" class="secondary">Zaloguj ponownie do Vinted</button></div>
+        <p class="small" id="reloginNote" role="status"></p>
+        <details class="small"><summary>Jak to działa / pierwsze uruchomienie</summary><p class="muted small">Przycisk otwiera na tym komputerze <code>RUN_VINTED_GATEWAY_LOGIN.cmd</code> (folder Vinted) z jednorazowym biletem ważnym 20 min. Logujesz się w osobnym oknie, a skrypt sam odsyła nową sesję do HQ: bez schowka i bez GitHuba. Za pierwszym razem uruchom ten plik raz dwuklikiem, żeby Windows nauczył się otwierać przycisk. Przeglądarka zapyta, czy otworzyć aplikację: zgódź się.</p></details>
+      </article>
       <article class="card"><span class="muted small">Ostatni pełny odczyt garderoby</span><b class="big" id="lastRead">…</b><p class="muted small" id="lastReadNote"></p></article>
       <article class="card"><span class="muted small">Przebiegi kolektora</span><ul class="vc-log" id="runs"></ul></article>
     </div>

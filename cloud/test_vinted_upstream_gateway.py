@@ -231,33 +231,46 @@ class PurchaseTest(Base):
 
 
 class FakeStore:
-    def __init__(self, blob=None, fail=False):
-        self.blob, self.iat, self.fail, self.saves = blob, 0, fail, 0
+    def __init__(self, legacy=None, fail=False):
+        self.legacy, self.fail, self.saves = legacy, fail, 0
+        self.cookies, self.source, self.iat = None, None, 0
 
-    def load(self):
-        return self.blob
+    def load_session(self):
+        return gw.SessionState(dict(self.cookies), self.source, 'store') if self.cookies else None
 
-    def save(self, blob, iat):
+    def save_session(self, state, sealed=None):
         if self.fail:
             raise OSError('session_store_save_failed: test')
         self.saves += 1
-        if iat >= self.iat:
-            self.blob, self.iat = blob, iat
+        if state.refresh_iat >= self.iat:
+            self.cookies, self.source, self.iat = dict(state.cookies), state.source, state.refresh_iat
         return True
+
+    def load(self):
+        return self.legacy
 
 
 class StoreTest(Base):
-    def test_seed_and_file_state_are_carried_into_shared_store(self):
+    def test_seed_and_legacy_sealed_state_migrate_into_vault(self):
         s = seed()
         store = FakeStore()
         gw.build(s, None, store=store)
-        self.assertEqual(gw.unseal(store.blob, s).origin, 'sealed')
+        self.assertEqual(store.iat, gw.parse_seed(s).refresh_iat)
         newer = gw.parse_seed(s)
         newer.cookies['refresh_token_web'] = jwt(iat=6000)
-        gw.write_sealed(self.sealed, newer, s)
-        gw.build(s, self.sealed, store=store)
-        self.assertEqual(gw.unseal(store.blob, s).refresh_iat, 6000)
-        self.assertEqual(gw.choose_state(s, None, store).refresh_iat, 6000)
+        store2 = FakeStore(legacy=gw.seal(newer, s))
+        g = gw.build(s, None, store=store2)
+        self.assertEqual((g.state.origin, store2.iat), ('sealed', 6000))
+        self.assertEqual(gw.choose_state(s, None, store2).origin, 'store')
+
+    def test_vault_session_works_without_seed_and_newer_login_wins(self):
+        store = FakeStore()
+        store.cookies, store.source, store.iat = {'access_token_web': jwt(), 'refresh_token_web': jwt(iat=7000)}, 'wizard', 7000
+        g = gw.build('', None, store=store)
+        self.assertEqual((g.state.origin, store.saves), ('store', 0))
+        self.assertEqual(gw.choose_state(seed(), None, store).origin, 'store')
+        with self.assertRaises(gw.ConfigError):
+            gw.choose_state('', None, FakeStore())
 
     def test_rotation_reaches_store_and_failure_is_reported(self):
         s = seed()
@@ -266,7 +279,7 @@ class StoreTest(Base):
         self.network(reply(200, {}, {'access_token_web': jwt(), 'refresh_token_web': new_refresh}))
         g = gw.build(s, None, store=store)
         self.assertTrue(g.client.refresh())
-        self.assertEqual(gw.unseal(store.blob, s).cookies['refresh_token_web'], new_refresh)
+        self.assertEqual(store.cookies['refresh_token_web'], new_refresh)
         broken = FakeStore()
         g2 = gw.build(s, None, store=broken)
         broken.fail = True
