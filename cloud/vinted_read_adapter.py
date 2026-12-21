@@ -1,8 +1,9 @@
 """Read adapter boundary, verified against synthetic wardrobe envelopes.
 
-No Vinted package import and no transport implementation. A future authorized
-transport must implement WardrobeSource without hidden retries, cookie recovery,
-or requests outside the shared gate. Only trusted, offline fixtures are used.
+The live WardrobeSource is vinted_upstream_sources.UpstreamWardrobeSource,
+backed by the pinned figurophobia/vinted-mcp client behind the Gateway guard
+(read-only methods, attempt budget, stop after 403). This module stays
+transport-free and validates whatever envelope a source returns.
 """
 from dataclasses import dataclass
 from datetime import datetime

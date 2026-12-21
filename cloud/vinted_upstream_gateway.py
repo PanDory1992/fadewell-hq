@@ -1,0 +1,259 @@
+"""Gateway v2 transport: the pinned figurophobia/vinted-mcp client, used as is.
+
+Upstream (MIT, (c) figurophobia) is the only code that talks to Vinted:
+curl_cffi transport, headers, CSRF, pacing, 401 -> refresh -> replay. This
+module adds only what a server-side, multi-run worker needs around it:
+
+* Login stays upstream's: ``vinted login --wizard --domain pl`` on the owner's
+  computer writes ``session.json``. Its content is the seed secret
+  ``VINTED_GATEWAY_SESSION_SEED`` (upstream session JSON, or any cookie text
+  that upstream ``parse_cookie_text`` accepts).
+* Vinted rotates the refresh token on every refresh and revokes the session
+  when a rotated token is replayed. So after the first run the newest tokens
+  live in a sealed state file (AES-GCM, key derived from the seed) that is
+  written immediately from upstream's ``persist_fn``. One writer only: every
+  workflow using this session shares one concurrency group.
+* Re-seeding (a new upstream login) changes the key, so an old sealed state can
+  no longer be opened and the fresh seed wins automatically.
+* Only browser-shared sources are refused a refresh, exactly as upstream
+  ``cmd_login`` does: refreshing a session the everyday browser also refreshes
+  revokes it for both. Wizard sessions are independent and may refresh. A
+  cookie export from a separate login that is never reused (private window,
+  closed) is equally independent; the owner declares it with
+  ``HQ_VG2_SEED_DEDICATED=true``.
+* Read-only guard at the network boundary: GET, plus the upstream token
+  refresh POST, to vinted.pl hosts only. A per-run attempt budget and a latch
+  that stops all further traffic after an anti-bot 403 (no retry loop).
+
+Nothing here prints cookies, tokens, or profile data.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import urlsplit
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+UPSTREAM_REPO = 'figurophobia/vinted-mcp'
+UPSTREAM_SHA = '8dd96238c67c134cfd0fe96305264089b00b62ed'
+DOMAIN = 'pl'
+ALLOWED_HOSTS = frozenset({'www.vinted.pl', 'api.vinted.pl'})
+REFRESH_PATH = '/web/api/auth/refresh'
+SEAL_AAD = b'fadewell-vg2-upstream-session-v1'
+DEFAULT_PACE_S = 3.0
+DEFAULT_BUDGET = 8
+
+os.environ.setdefault('VINTED_DOMAIN', DOMAIN)
+
+from vinted_mcp import config as up_config  # noqa: E402  (domain env must be set first)
+from vinted_mcp import http as up_http  # noqa: E402
+from vinted_mcp import session as up_session  # noqa: E402
+from vinted_mcp.client import Vinted  # noqa: E402
+
+
+class GatewayStop(Exception):
+    """Raised before any network call that the gateway policy forbids.
+
+    Not a ``CurlError``: upstream never retries it.
+    """
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ConfigError(Exception):
+    pass
+
+
+# --- session state -----------------------------------------------------------
+
+
+@dataclass
+class SessionState:
+    cookies: dict[str, str]
+    source: str
+    origin: str  # 'seed' or 'sealed'
+
+    @property
+    def refresh_iat(self) -> int:
+        return up_session._issued(self.cookies.get('refresh_token_web'))
+
+
+def parse_seed(text: str) -> SessionState:
+    """Accept upstream ``session.json`` or any upstream-parsable cookie text."""
+    if not isinstance(text, str) or not text.strip():
+        raise ConfigError('seed_missing')
+    raw = text.strip()
+    source = 'cookies'
+    cookies: dict[str, str] = {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get('cookies'), dict):
+        domain = data.get('domain')
+        if domain not in (None, DOMAIN):
+            raise ConfigError('seed_wrong_domain')
+        cookies = {str(k): str(v) for k, v in data['cookies'].items()}
+        source = str(data.get('source') or 'cookies')
+    else:
+        cookies = up_session.parse_cookie_text(raw)
+    kept = up_session._keep(cookies)
+    if not (kept.get('refresh_token_web') or kept.get('access_token_web')):
+        raise ConfigError('seed_has_no_session_cookies')
+    subject = (up_session._jwt(kept.get('access_token_web')).get('sub')
+               or up_session._jwt(kept.get('refresh_token_web')).get('sub'))
+    if not subject:
+        raise ConfigError('seed_is_anonymous')
+    return SessionState(kept, source, 'seed')
+
+
+def _key(seed: str) -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=b'fadewell-gateway-v2',
+                info=b'upstream-session-seal').derive(seed.strip().encode('utf-8'))
+
+
+def seal(state: SessionState, seed: str) -> bytes:
+    body = json.dumps({'v': 1, 'domain': DOMAIN, 'source': state.source, 'cookies': state.cookies,
+                       'upstream': UPSTREAM_SHA, 'sealed_at': int(time.time())}).encode('utf-8')
+    nonce = os.urandom(12)
+    return base64.b64encode(nonce + AESGCM(_key(seed)).encrypt(nonce, body, SEAL_AAD))
+
+
+def unseal(blob: bytes, seed: str) -> Optional[SessionState]:
+    """Return the sealed state, or None if it belongs to another seed or is damaged."""
+    try:
+        raw = base64.b64decode(blob, validate=True)
+        if len(raw) < 29:
+            return None
+        data = json.loads(AESGCM(_key(seed)).decrypt(raw[:12], raw[12:], SEAL_AAD))
+    except (InvalidTag, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict) or data.get('domain') != DOMAIN or not isinstance(data.get('cookies'), dict):
+        return None
+    return SessionState({str(k): str(v) for k, v in data['cookies'].items()}, str(data.get('source') or 'cookies'),
+                        'sealed')
+
+
+def write_sealed(path: Path, state: SessionState, seed: str) -> None:
+    tmp = path.with_name(path.name + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(seal(state, seed))
+    os.replace(tmp, path)
+
+
+def choose_state(seed: str, sealed_path: Optional[Path]) -> SessionState:
+    """Newest valid tokens win; a seed from a newer login replaces old state."""
+    seeded = parse_seed(seed)
+    if sealed_path and sealed_path.is_file():
+        sealed = unseal(sealed_path.read_bytes(), seed)
+        if sealed and sealed.refresh_iat >= seeded.refresh_iat:
+            return sealed
+    return seeded
+
+
+# --- network guard -------------------------------------------------------------
+
+
+@dataclass
+class Guard:
+    budget: int
+    attempts: int = 0
+    refreshes: int = 0
+    denied: bool = False
+    statuses: list[int] = field(default_factory=list)
+
+    def check(self, method: str, url: str) -> None:
+        if self.denied:
+            raise GatewayStop('denied_latched')
+        parts = urlsplit(url)
+        if parts.scheme != 'https' or parts.hostname not in ALLOWED_HOSTS:
+            raise GatewayStop('host_not_allowed')
+        is_refresh = method.upper() == 'POST' and parts.path == REFRESH_PATH
+        if method.upper() != 'GET' and not is_refresh:
+            raise GatewayStop('write_blocked')
+        if self.attempts >= self.budget:
+            raise GatewayStop('budget_exhausted')
+        self.attempts += 1
+        if is_refresh:
+            self.refreshes += 1
+
+    def observe(self, status: int, body: Any) -> None:
+        self.statuses.append(status)
+        if status == 403:
+            # Anti-bot HTML or API refusal: stop the whole run, never retry.
+            self.denied = True
+
+
+def _install_guard(client: Vinted, guard: Guard) -> None:
+    session = client.http.session
+    original = session.request
+
+    def guarded(method, url, *args, **kwargs):
+        guard.check(method, url)
+        response = original(method, url, *args, **kwargs)
+        guard.observe(response.status_code, None)
+        return response
+
+    session.request = guarded
+
+
+# --- client --------------------------------------------------------------------
+
+
+@dataclass
+class Gateway:
+    client: Vinted
+    guard: Guard
+    state: SessionState
+    sealed_path: Optional[Path]
+
+    def cookie_claims(self) -> dict[str, Any]:
+        now = time.time()
+        out: dict[str, Any] = {}
+        for name in ('access_token_web', 'refresh_token_web'):
+            exp = up_session._jwt(self.client.http.cookie(name)).get('exp')
+            out[name.replace('_web', '') + '_expires_in_s'] = int(exp - now) if isinstance(exp, int) else None
+        return out
+
+
+def build(seed: str, sealed_path: Optional[Path], *, budget: int = DEFAULT_BUDGET,
+          pace_s: float = DEFAULT_PACE_S, allow_shared_refresh: bool = False) -> Gateway:
+    state = choose_state(seed, sealed_path)
+    up_http.RATE_PACE = max(float(pace_s), 0.6)
+
+    def persist(client: Vinted) -> None:
+        merged = up_session._keep({**state.cookies, **client.cookies()})
+        state.cookies = merged
+        if sealed_path is not None:
+            write_sealed(sealed_path, state, seed)
+
+    client = Vinted(state.cookies, domain=DOMAIN, persist_fn=persist)
+    guard = Guard(budget=budget)
+    _install_guard(client, guard)
+    if state.source != 'wizard' and not allow_shared_refresh:
+        # Same rule as upstream cmd_login: never refresh tokens shared with a browser.
+        client.http.on_unauthorized = None
+    gateway = Gateway(client, guard, state, sealed_path)
+    if sealed_path is not None and state.origin == 'seed':
+        write_sealed(sealed_path, state, seed)  # first run: the seed becomes the sealed state
+    return gateway
+
+
+def blocked(response: up_http.Response) -> bool:
+    return response.blocked or response.status == 403
+
+
+__all__ = ['ConfigError', 'Gateway', 'GatewayStop', 'Guard', 'SessionState', 'UPSTREAM_SHA', 'build',
+           'choose_state', 'parse_seed', 'seal', 'unseal', 'up_config']

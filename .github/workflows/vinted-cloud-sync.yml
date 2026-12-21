@@ -12,14 +12,13 @@ on:
           - manual
           - watchdog
           - degraded
-          - gateway-identity
-          - gateway-cache-identity
+          - gateway-upstream-identity
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.ref_name == 'main' && 'vinted-live-wardrobe-sync' || 'vinted-gateway-v2-authorized-probe' }}
+  group: ${{ github.ref_name == 'main' && 'vinted-live-wardrobe-sync' || 'vinted-gateway-session' }}
   cancel-in-progress: false
 
 jobs:
@@ -52,39 +51,35 @@ jobs:
         if: ${{ inputs.mode != 'manual' && steps.collect.outcome == 'failure' }}
         run: echo "::warning title=Vinted collector stale::Vinted collection failed after retries. HQ freshness remains the operational alert."
 
-  gateway-identity:
-    if: ${{ github.ref_name == 'codex/vinted-gateway-v2-foundation-20261221' && inputs.mode == 'gateway-identity' }}
+  gateway-upstream-identity:
+    # Gateway v2 test branch only. One identity read through the pinned
+    # figurophobia/vinted-mcp client. Single session writer: the concurrency
+    # group above; rotated tokens are sealed and carried in the Actions cache.
+    if: ${{ github.ref_name == 'codex/vinted-gateway-v2-foundation-20261221' && inputs.mode == 'gateway-upstream-identity' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@v6
-      - name: Verify separately authorized account identity (no publication)
-        env:
-          HQ_VG2_AUTH_READ_ENABLED: 'true'
-          HQ_VG2_AUTH_MODE: session_cookie
-          HQ_VG2_AUTH_SECRET: ${{ secrets.VINTED_GATEWAY_READ_CREDENTIAL }}
-          VINTED_USER_ID: '271911480'
-        run: python3 cloud/vinted_identity_probe.py
-
-  gateway-cache-identity:
-    if: ${{ github.ref_name == 'codex/vinted-gateway-v2-foundation-20261221' && inputs.mode == 'gateway-cache-identity' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
+          python-version: '3.12'
       - uses: actions/cache/restore@v4
-        id: existing-cache
         with:
-          path: .vinted-session.enc
-          key: vinted-buyer-session-50736726914
-      - run: pip install --disable-pip-version-check cryptography==50.0.2
-      - name: Validate existing sealed authorized session (no refresh or publication)
+          path: .vinted-gateway-session.enc
+          key: vinted-gateway-session-${{ github.run_id }}
+          restore-keys: vinted-gateway-session-
+      - run: pip install --disable-pip-version-check -r cloud/gateway_v2_test_deps/requirements-upstream.txt
+      - name: Verify account identity via upstream client (no publication)
+        working-directory: cloud
         env:
-          HQ_VG2_CACHE_PROBE_ENABLED: 'true'
-          HQ_VG2_CACHE_FILE: .vinted-session.enc
-          HQ_VG2_CACHE_KEY: ${{ secrets.VINTED_BUYER_COOKIE }}
+          HQ_VG2_UPSTREAM_ENABLED: 'true'
+          VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
+          HQ_VG2_SESSION_FILE: ../.vinted-gateway-session.enc
+          HQ_VG2_SEED_DEDICATED: ${{ vars.VINTED_GATEWAY_SEED_DEDICATED }}
           VINTED_USER_ID: '271911480'
-        run: python3 cloud/vinted_cached_session_probe.py
+        run: python vinted_upstream_identity.py
+      - uses: actions/cache/save@v4
+        if: ${{ always() && hashFiles('.vinted-gateway-session.enc') != '' }}
+        with:
+          path: .vinted-gateway-session.enc
+          key: vinted-gateway-session-${{ github.run_id }}

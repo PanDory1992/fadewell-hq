@@ -7,10 +7,19 @@ import ipaddress
 import socket
 import ssl
 from urllib.parse import urlsplit
-from vinted_authorized_web import _retry_after
+from datetime import datetime,timezone
+from email.utils import parsedate_to_datetime
 from vinted_photo_contract import _valid_url
 from vinted_photo_worker import ImageReply,MAX_BYTES
 from vinted_read_adapter import ReadFailed
+
+
+def _retry_after(raw):
+    if not raw:return None
+    try:return max(0,int(raw))
+    except (ValueError,TypeError):
+        try:return max(0,int((parsedate_to_datetime(raw)-datetime.now(timezone.utc)).total_seconds()))
+        except (ValueError,TypeError,OverflowError):return None
 
 
 def public_address(host,resolver=socket.getaddrinfo):

@@ -1,26 +1,5 @@
 import unittest
-from vinted_public_web import PublicSource
 from vinted_public_images import PublicImages,public_address
-from test_vinted_authorized_web import Opener
-
-class PublicTests(unittest.TestCase):
-    def test_no_auth_headers(self):
-        o=Opener();s=PublicSource(approved=True,permit=lambda:True,opener=o)
-        s.wardrobe(42);s.seller(42);s.search('501')
-        self.assertEqual(len(o.calls),3)
-        for req,_ in o.calls:
-            self.assertEqual(req.get_method(),'GET');self.assertFalse(req.has_header('Cookie'));self.assertFalse(req.has_header('Authorization'))
-    def test_block_after_denial(self):
-        for status in (401,403,429):
-            o=Opener(status);s=PublicSource(approved=True,permit=lambda:True,opener=o)
-            self.assertEqual(s.wardrobe(42).status,status)
-            with self.assertRaises(PermissionError):s.search('501')
-            self.assertEqual(len(o.calls),1)
-    def test_gate_before_network(self):
-        o=Opener();s=PublicSource(approved=True,permit=lambda:False,opener=o)
-        with self.assertRaises(PermissionError):s.wardrobe(42)
-        self.assertEqual(o.calls,[])
-        with self.assertRaises(PermissionError):PublicSource()
 
 class ImageTests(unittest.TestCase):
     @staticmethod
