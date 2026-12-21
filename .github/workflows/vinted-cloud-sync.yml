@@ -70,7 +70,7 @@ jobs:
           path: .vinted-gateway-session.enc
           key: vinted-gateway-session-${{ github.run_id }}
           restore-keys: vinted-gateway-session-
-      - run: pip install --disable-pip-version-check -r cloud/gateway_v2_test_deps/requirements-upstream.txt requests
+      - run: pip install --disable-pip-version-check -r cloud/gateway_v2_test_deps/requirements-upstream.txt requests cloudscraper
       - name: Identity through upstream client (no publication)
         if: ${{ inputs.mode == 'gateway-upstream-identity' || inputs.mode == 'gateway-upstream-refresh' }}
         working-directory: cloud
