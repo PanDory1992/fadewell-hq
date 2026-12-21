@@ -9,6 +9,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Protocol
 from uuid import uuid4
+from vinted_photo_contract import _valid_url
 
 from vinted_snapshot_contract import Listing, Page, Snapshot, stage_snapshot
 from vinted_queue_contract import Queue
@@ -72,7 +73,16 @@ def _listing(raw: object, seller_id: int) -> Listing:
         else:
             if all(raw.get(flag) is False for flag in flags):
                 status = 'active'
-    return Listing(_integer(raw.get('id'),1),seller_id,price,currency,status)
+    condition=raw.get('status') or raw.get('condition')
+    if isinstance(condition,dict):condition=condition.get('title') or condition.get('name') or condition.get('label')
+    if not isinstance(condition,str):condition=None
+    photo=raw.get('photo')
+    if photo is None and isinstance(raw.get('photos'),list) and raw['photos']:photo=raw['photos'][0]
+    url=None
+    if isinstance(photo,dict):
+        high=photo.get('high_resolution');url=(high.get('url') if isinstance(high,dict) else None) or photo.get('url')
+        if url is not None and not _valid_url(url): raise ValueError('invalid listing photo reference')
+    return Listing(_integer(raw.get('id'),1),seller_id,price,currency,status,raw.get('title'),raw.get('view_count'),raw.get('favourite_count'),raw.get('is_visible'),url,condition)
 
 
 def collect(source: WardrobeSource, seller_id: int, captured_at: datetime, *, max_pages: int = 100) -> Snapshot:
