@@ -15,6 +15,12 @@ class Listing:
     price: Decimal
     currency: str
     status: str
+    title: str | None = None
+    views: int | None = None
+    favourites: int | None = None
+    visible: bool | None = None
+    photo_url: str | None = None
+    condition_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +73,12 @@ def stage_snapshot(pages: tuple[Page, ...], *, seller_id: int,
                 raise ValueError("invalid currency or amount")
             if item.status not in {"active", "hidden", "reserved", "draft", "under_review", "sold", "unknown"}:
                 raise ValueError("invalid listing status")
+            if any(x is not None and (type(x) is not int or not 0<=x<=2147483647) for x in (item.views,item.favourites)):
+                raise ValueError('invalid observed counters')
+            if item.visible is not None and type(item.visible) is not bool:
+                raise ValueError('invalid visibility')
+            for value,limit in ((item.title,1000),(item.condition_label,200),(item.photo_url,4096)):
+                if value is not None and (not isinstance(value,str) or len(value)>limit):raise ValueError('invalid listing metadata')
             ids.add(item.id)
             items.append(item)
     if len(items) != first.total_items:
