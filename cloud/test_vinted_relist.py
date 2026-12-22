@@ -152,6 +152,12 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(fields['attributes'], {'material': [44]})
         self.assertEqual([c[0] for c in client.calls], ['read'])
 
+    def test_listing_with_vinted_alert_is_refused(self):
+        store, client = Store(), FakeClient(gw.Guard(budget=10), cur=listing(item_alert={'item_alert_type': 'delayed_publication'}))
+        self.assertEqual(rl.run_preview(client, job(state='PREVIEW_QUEUED'), store.save)['state'], 'PREVIEW_FAILED')
+        store, client = Store(), FakeClient(gw.Guard(budget=10), cur=listing(item_alert=None))
+        self.assertEqual(rl.run_preview(client, job(state='PREVIEW_QUEUED'), store.save)['state'], 'PREVIEW_READY')
+
     def test_reserved_listing_is_refused(self):
         store, client = Store(), FakeClient(gw.Guard(budget=10), cur=listing(is_reserved=True))
         self.assertEqual(rl.run_preview(client, job(state='PREVIEW_QUEUED'), store.save)['state'], 'PREVIEW_FAILED')

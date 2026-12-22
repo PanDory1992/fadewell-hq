@@ -124,8 +124,10 @@ def blockers(cur: dict) -> list[str]:
     for key, label in labels.items():
         if cur.get(key) is True:
             out.append(f'Ogłoszenie jest {label}.')
-    if cur.get('item_alert_type'):
-        out.append(f"Vinted ma uwagę do ogłoszenia ({cur.get('item_alert_type')}).")
+    alert = cur.get('item_alert')
+    alert_type = cur.get('item_alert_type') or (alert.get('item_alert_type') if isinstance(alert, dict) else alert if isinstance(alert, str) else None)
+    if alert_type:
+        out.append(f'Vinted ma uwagę do ogłoszenia ({alert_type}).')
     fields = fields_from_draft(cur)
     for key, label in (('title', 'tytułu'), ('price', 'ceny'), ('catalog_id', 'kategorii'), ('condition', 'stanu')):
         if key not in fields:
