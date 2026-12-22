@@ -22,7 +22,8 @@ module adds only what a server-side, multi-run worker needs around it:
   closed) is equally independent; the owner declares it with
   ``HQ_VG2_SEED_DEDICATED=true``.
 * Read-only guard at the network boundary: GET, plus the upstream token
-  refresh POST, to vinted.pl hosts only. A per-run attempt budget and a latch
+  refresh POST, to vinted.pl hosts only. The one exception is the owner's
+  one-click relist, which opens exactly one write endpoint per step. A per-run attempt budget and a latch
   that stops all further traffic after an anti-bot 403 (no retry loop).
 
 Nothing here prints cookies, tokens, or profile data.
@@ -267,6 +268,9 @@ class Guard:
     refreshes: int = 0
     denied: bool = False
     statuses: list[int] = field(default_factory=list)
+    #: (METHOD, path) pairs a caller opened for one step of an owner-confirmed
+    #: action (only the HQ relist). Empty everywhere else: read-only.
+    allowed_writes: frozenset = frozenset()
 
     def check(self, method: str, url: str) -> None:
         if self.denied:
@@ -276,7 +280,8 @@ class Guard:
             raise GatewayStop('host_not_allowed')
         is_refresh = method.upper() == 'POST' and parts.path == REFRESH_PATH
         is_lookup = method.upper() == 'POST' and parts.path in READ_ONLY_POSTS
-        if method.upper() != 'GET' and not (is_refresh or is_lookup):
+        is_opened = (method.upper(), parts.path) in self.allowed_writes
+        if method.upper() != 'GET' and not (is_refresh or is_lookup or is_opened):
             raise GatewayStop('write_blocked')
         if self.attempts >= self.budget:
             raise GatewayStop('budget_exhausted')

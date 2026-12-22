@@ -2,6 +2,8 @@
 // The owner's call is stored in hq_vinted_gateway_calls and the GitHub worker
 // (vinted-gateway-tool.yml) runs it with the shared Gateway session. Read
 // tools run live; writes, automations and checkout are blocked in the worker.
+// action 'wake' starts the same worker for the owner's relist jobs, which are
+// created and limited by owner-checked RPCs (hq_vinted_relist_jobs).
 import {createClient} from 'npm:@supabase/supabase-js@2';
 
 const projectUrl = Deno.env.get('SUPABASE_URL')!;
@@ -67,6 +69,14 @@ Deno.serve(async request => {
     });
   }
 
+  if (body.action === 'wake') {
+    // The owner queued a relist preview or confirmation (RPCs with their own
+    // limits); start the worker that drains both queues.
+    if (!githubToken) return reply({ error: 'Gateway worker trigger is not configured.' }, 503);
+    const started = await wakeWorker();
+    return reply({ ok: true, started }, 202);
+  }
+
   const capability = String(body.capability || '');
   if (!capabilities.has(capability)) return reply({ error: 'Unknown tool.' }, 400);
   const args = body.arguments ?? {};
@@ -79,13 +89,16 @@ Deno.serve(async request => {
     .insert({ capability, arguments: args, requested_by: user?.user?.id ?? null }).select('id,state,requested_at').single();
   if (error) return reply({ error: 'Could not queue the call.' }, 500);
 
-  const runs = await github('/repos/PanDory1992/fadewell-hq/actions/workflows/vinted-gateway-tool.yml/runs?status=queued&per_page=1');
-  const queued = runs.ok ? ((await runs.json()).total_count || 0) : 0;
-  if (!queued) {
-    const dispatched = await github('/repos/PanDory1992/fadewell-hq/actions/workflows/vinted-gateway-tool.yml/dispatches', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ref: 'main' }),
-    });
-    if (!dispatched.ok) return reply({ ...call, warning: 'Queued, but the worker did not start; it will run with the next call.' }, 202);
-  }
+  if (!(await wakeWorker())) return reply({ ...call, warning: 'Queued, but the worker did not start; it will run with the next call.' }, 202);
   return reply(call, 202);
 });
+
+async function wakeWorker(): Promise<boolean> {
+  const runs = await github('/repos/PanDory1992/fadewell-hq/actions/workflows/vinted-gateway-tool.yml/runs?status=queued&per_page=1');
+  const queued = runs.ok ? ((await runs.json()).total_count || 0) : 0;
+  if (queued) return true;
+  const dispatched = await github('/repos/PanDory1992/fadewell-hq/actions/workflows/vinted-gateway-tool.yml/dispatches', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ref: 'main' }),
+  });
+  return dispatched.ok;
+}

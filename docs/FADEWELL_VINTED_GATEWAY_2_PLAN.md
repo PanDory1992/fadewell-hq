@@ -23,7 +23,7 @@ flowchart TD
   L --> M[Python purchase_photo_capture: osobna sesja]
   M --> N[Vinted: zamówienie, rozmowa, zdjęcia]
   M --> O[Supabase private storage / DEN]
-  P[Storefront cron co 15 min] --> Q[Python storefront_live_sync: odrębny klient]
+  P[Storefront cron co godzinę, w nocy 1/4/7] --> Q[Python storefront_live_sync: odrębny klient]
   Q --> C
   Q --> R[Projekcja katalogu / fadewell-site]
 ```
@@ -257,3 +257,14 @@ Nie uznajemy sukcesu na podstawie samego HTTP 200 lub zielonego workflow. Wdroż
 - **Od razu widoczne:** ostrzeżenie, gdy sesja Vinted wymaga ponownego logowania (z przyciskiem); pasek „Stan na teraz” (kolektor, relisty, kolejka transakcji, resolver, sesja Vinted, portfel, Gmail jako rezerwa, źródło transakcji); kolejka decyzji z grupami spraw rozwiniętymi tylko wtedy, gdy coś w nich czeka.
 - **Rozwijane sekcje:** portfel z dziennikiem, sesja i przebiegi kolektora, poczta (rezerwa) z trybem pracy, Vinted Center (60 funkcji; lista budowana dopiero po rozwinięciu), diagnostyka i granice systemu (stan konta Vinted, integralność DEN, celowe wyłączenia), ostatnia aktywność.
 - Zaktualizowane nieaktualne treści: opis kolektora (co godzinę z konta, bez wzmianek o wycofanej ścieżce Edge), Gmail opisany jako rezerwa, granice systemu według reguł z 22.12, „Dziś” liczy także rozbieżności z Vinted i ma progi kolektora zgodne z odczytem co godzinę (70/150 min). Naprawione: kafel „Resolver listingów” zawsze świecił na ostrzegawczo.
+
+## 22. Relist z HQ i mniejszy ruch do Vinted – 22.12.2026
+
+- **Relist jednym kliknięciem** (decyzja Miki): jedyny zapis HQ na koncie Vinted. Przycisk „Relist” na karcie wystawionego DEN otwiera `relist.html`: najpierw podgląd (tylko odczyt ogłoszenia), potem potwierdzenie.
+  - **Tryb domyślny – szkic:** HQ zapisuje kopię danych i zdjęć w prywatnym schowku, tworzy na Vinted szkic z tymi samymi danymi (z wymiarami) i obecnymi zdjęciami, dopiero potem usuwa stare ogłoszenie. Miki podmienia zdjęcia i publikuje szkic sam. Co 10 minut HQ sprawdza, czy szkic jest aktywny, i wtedy przenosi DEN na nowe ogłoszenie (nowe zdarzenie „Wystawienie” w Ledgerze, historia nietknięta).
+  - **Tryb „opublikuj od razu”:** kopia, usunięcie, czekanie na zniknięcie, publikacja (nowe zdjęcia z telefonu albo obecne), przeniesienie DEN.
+  - **Limity:** ten sam DEN raz na 30 dni (liczą się też relisty ręczne), 3 relisty dziennie, jeden w toku; tylko aktywne ogłoszenie bez zamówienia.
+  - **Bezpieczeństwo:** blokada sieciowa otwiera w danym kroku tylko jeden rodzaj zapisu; zapis wysyłany raz; niepewny wynik → „Wymaga sprawdzenia”, nic nie jest ponawiane na ślepo; „Sprawdź i opublikuj” niczego nie usuwa. Przerwany relist, szkic z ostrzeżeniem lub nieopublikowany po 24 h → Sprawy.
+  - Regulamin Vinted (wersja od 8.10.2026, według wersji brytyjskiej) zabrania wielokrotnego i hurtowego usuwania i ponownego wystawiania tego samego przedmiotu oraz narzędzi zewnętrznych bez zgody Vinted; Miki zaakceptował to ryzyko dla pojedynczych relistów z limitami.
+- **Mniej zapytań do Vinted:** odczyt konta co godzinę, w nocy (1:00–9:00) tylko o 1, 4 i 7; Storefront co godzinę (o :37) zamiast co 15 minut, w nocy w tych samych godzinach; zdjęcia zakupów o 1, 4, 7, 12, 17 i 22; nocne pełne uzgodnienie zamówień o 4:41. Ścieżka Vinted uchodzi za sprawną przez 4 godziny od udanego odczytu zamówień, więc Gmail nie przejmuje nocą.
+

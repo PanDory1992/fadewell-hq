@@ -2,7 +2,8 @@
 
 Public describes a data category, NOT permission to issue automated requests.
 A provider denial blocks all traffic until reviewed. A failed account request
-is never converted into a public request. All writes remain disabled.
+is never converted into a public request. All writes remain disabled here;
+the owner-confirmed relist (vinted_relist.py) is the only write HQ performs.
 """
 from enum import Enum
 from vinted_gateway_v2 import CAPABILITIES, Kind

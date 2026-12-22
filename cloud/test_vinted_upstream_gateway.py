@@ -355,6 +355,9 @@ class ToolsTest(Base):
             def claim(self, run_id):
                 return queue.pop(0) if queue else None
 
+            def claim_relist(self, run_id):
+                return None
+
             def finish(self, cid, state, mode, result=None, error=None):
                 done.append((cid, state, mode, result, error))
 

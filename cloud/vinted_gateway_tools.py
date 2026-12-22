@@ -10,6 +10,9 @@ a workflow run cancelled by GitHub's concurrency rules loses no call.
   the guard would refuse their requests anyway.
 * Results are stored for the owner only (RLS) and never printed: inbox and
   orders are private. Logs show call ids, tool names and states only.
+* The owner's one-click relist jobs (``hq_vinted_relist_jobs``) run first,
+  through ``vinted_relist`` (at most one relist and three previews per run).
+  That is the only place where the guard opens a write, one step at a time.
 """
 from __future__ import annotations
 
@@ -20,11 +23,14 @@ from datetime import datetime, timezone
 
 import requests
 
+import vinted_relist
 from vinted_capability_schema import _matches, schemas
 from vinted_gateway_v2 import CAPABILITIES, Kind
 from vinted_upstream_gateway import UPSTREAM_SHA, ConfigError, GatewayStop, SupabaseStore, build, up_http
 
 MAX_CALLS_PER_RUN = 10
+MAX_RELIST_PREVIEWS_PER_RUN = 3
+RELIST_BUCKET = 'hq-relist-photos'
 MAX_RESULT_CHARS = 200_000
 LIVE = frozenset(name for name, kind in CAPABILITIES.items() if kind is Kind.READ)
 BLOCK_REASON = {
@@ -47,6 +53,28 @@ class Hq:
     def claim(self, run_id: str):
         row = self.rpc('claim_hq_vinted_gateway_call', {'p_run_id': run_id})
         return row if isinstance(row, dict) and row.get('id') else None
+
+    def claim_relist(self, run_id: str):
+        row = self.rpc('claim_hq_relist_job', {'p_run_id': run_id})
+        return row if isinstance(row, dict) and row.get('id') else None
+
+    def patch_relist(self, job_id: str, patch: dict) -> None:
+        r = requests.patch(f'{self.base}/hq_vinted_relist_jobs', headers={**self.headers, 'Prefer': 'return=minimal'},
+                           params={'id': f'eq.{job_id}'}, json=patch, timeout=30)
+        r.raise_for_status()
+
+    def _object(self, key: str) -> str:
+        return self.base.replace('/rest/v1', '/storage/v1/object') + f'/{RELIST_BUCKET}/{key}'
+
+    def storage_get(self, key: str):
+        r = requests.get(self._object(key), headers={k: v for k, v in self.headers.items() if k != 'Content-Type'}, timeout=60)
+        r.raise_for_status()
+        return r.content, r.headers.get('content-type', '').split(';')[0]
+
+    def storage_put(self, key: str, data: bytes, ctype: str) -> None:
+        r = requests.post(self._object(key), data=data, timeout=60,
+                          headers={**self.headers, 'Content-Type': ctype, 'x-upsert': 'true'})
+        r.raise_for_status()
 
     def finish(self, call_id: str, state: str, mode: str, result=None, error=None):
         r = requests.patch(f'{self.base}/hq_vinted_gateway_calls', headers={**self.headers, 'Prefer': 'return=minimal'},
@@ -106,6 +134,50 @@ def execute(gateway, capability: str, arguments: dict):
     return getattr(tools, capability)(**arguments)
 
 
+def fetch_photo(url: str):
+    """A listing photo from Vinted's public image CDN (not through the account session)."""
+    r = requests.get(url, timeout=60, headers={'User-Agent': 'Mozilla/5.0 (FADEWELL HQ relist backup)'})
+    r.raise_for_status()
+    ctype = r.headers.get('content-type', '').split(';')[0]
+    if not ctype.startswith('image/'):
+        raise ValueError('Adres zdjęcia nie zwrócił obrazu.')
+    return r.content, ctype
+
+
+def drain_relists(hq: 'Hq', open_gateway, run_id: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    previews = executions = 0
+    while previews < MAX_RELIST_PREVIEWS_PER_RUN and executions < 1:
+        job = hq.claim_relist(run_id)
+        if job is None:
+            break
+        try:
+            gateway = open_gateway()
+        except ConfigError:
+            failed = 'PREVIEW_FAILED' if job['state'] == 'PREVIEW_QUEUED' else 'FAILED'
+            hq.patch_relist(job['id'], {'state': failed, 'finished_at': datetime.now(timezone.utc).isoformat(),
+                                        'error': 'Sesja Vinted w HQ jest nieprawidłowa — zaloguj się ponownie. Nic nie zmieniono.'})
+            counts[failed] = counts.get(failed, 0) + 1
+            raise
+        if job['state'] == 'PREVIEW_QUEUED':
+            previews += 1
+            try:
+                out = vinted_relist.run_preview(gateway.client, job, hq.patch_relist)
+            except Exception as exc:  # read-only step: nothing changed on Vinted
+                out = {'state': 'PREVIEW_FAILED'}
+                hq.patch_relist(job['id'], {'state': 'PREVIEW_FAILED', 'finished_at': datetime.now(timezone.utc).isoformat(),
+                                            'error': f'Podgląd przerwany: {str(exc)[:200] or type(exc).__name__}'})
+        else:
+            executions += 1
+            photos = vinted_relist.Photos(hq.storage_get, hq.storage_put, fetch_photo, vinted_relist.new_workdir())
+            out = vinted_relist.run_execute(gateway.client, gateway.guard, job, save=hq.patch_relist, rpc=hq.rpc, photos=photos)
+        counts[out['state']] = counts.get(out['state'], 0) + 1
+        print(f"relist {job['id']} {job['state']} -> {out['state']}")
+        if gateway.guard.denied:
+            break
+    return counts
+
+
 def main() -> int:
     env = dict(os.environ)
     hq = Hq(env['SUPABASE_URL'], env['SUPABASE_SERVICE_ROLE_KEY'])
@@ -114,6 +186,21 @@ def main() -> int:
     contracts = schemas()
     gateway = None
     counts: dict[str, int] = {}
+
+    def open_gateway():
+        nonlocal gateway
+        if gateway is None:
+            gateway = build(env.get('VINTED_GATEWAY_SESSION_SEED', ''), store=SupabaseStore.from_env(env),
+                            budget=int(env.get('HQ_VG2_BUDGET') or '90'), pace_s=float(env.get('HQ_VG2_PACE_S') or '2.0'))
+        return gateway
+
+    relists: dict[str, int] = {}
+    try:
+        relists = drain_relists(hq, open_gateway, run_id)
+    except ConfigError as exc:
+        print(f'::error title=Relist not started::Gateway session invalid ({type(exc).__name__})')
+    except Exception as exc:  # the call queue still runs; a running relist expires to NEEDS_CHECK
+        print(f'::error title=Relist worker stopped::{type(exc).__name__}')
     for _ in range(MAX_CALLS_PER_RUN):
         call = hq.claim(run_id)
         if call is None:
@@ -126,9 +213,7 @@ def main() -> int:
             error = 'Nieprawidłowe parametry dla tej funkcji (sprawdź sygnaturę).'
         else:
             try:
-                if gateway is None:
-                    gateway = build(env.get('VINTED_GATEWAY_SESSION_SEED', ''), store=SupabaseStore.from_env(env),
-                                    budget=int(env.get('HQ_VG2_BUDGET') or '60'), pace_s=float(env.get('HQ_VG2_PACE_S') or '2.0'))
+                open_gateway()
                 result = jsonable(execute(gateway, capability, arguments))
                 state = 'DONE'
                 if isinstance(result, dict) and result.get('ok') is False:
@@ -148,7 +233,7 @@ def main() -> int:
     if gateway is not None and gateway.persist_error:
         print(f'::error title=Gateway session not persisted::{gateway.persist_error}')
         return 1
-    print(json.dumps({'processed': counts, 'attempts': gateway.guard.attempts if gateway else 0}))
+    print(json.dumps({'processed': counts, 'relists': relists, 'attempts': gateway.guard.attempts if gateway else 0}))
     return 0
 
 
