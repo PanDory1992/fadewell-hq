@@ -32,7 +32,6 @@ async function loadHealth() {
     $('sessionState').textContent = !s ? 'Brak sesji' : (rejected || expired) ? 'Wymaga ponownego logowania' : 'Połączona';
     $('sessionNote').textContent = s ? `Token odświeżony ${dateTime(s.refreshed_at)}; bez użycia ważny do ok. ${dateTime(expiresAt)}.${check ? ` Ostatnia kontrola konta: ${check.state === 'DONE' ? 'OK' : check.state} (${dateTime(check.finished_at)}).` : ''}` : 'Kliknij „Zaloguj ponownie do Vinted”.';
     $('relogin').classList.toggle('secondary', !(rejected || expired || !s));
-    return h;
     const runs = h.collector_runs || [];
     const ok = runs.find(r => r.status === 'SUCCESS');
     $('lastRead').textContent = ok ? dateTime(ok.completed_at || ok.started_at) : '—';
@@ -43,9 +42,42 @@ async function loadHealth() {
       li.append(el('time', dateTime(r.started_at)), el('span', `${r.status === 'SUCCESS' ? 'OK' : r.status} · ${r.source}${r.item_count ? ` · ${r.item_count}` : ''}${r.error ? ` · ${String(r.error).slice(0, 90)}` : ''}`));
       list.append(li);
     }
+    return h;
   } catch (error) {
     $('sessionState').textContent = 'Nieznany';
     $('sessionNote').textContent = `Nie udało się pobrać stanu: ${error.message}`;
+  }
+}
+
+const JOURNAL = {SALE_PENDING: 'Nowa sprzedaż (w drodze)', SALE_RELEASED: 'Pieniądze dostępne', SALE_CANCELLED: 'Sprzedaż anulowana',
+  PURCHASE_FROM_BALANCE: 'Zakup z salda', PURCHASE_REFUND: 'Zwrot za zakup', WITHDRAWAL: 'Wypłata na konto', UNEXPLAINED: 'Niewyjaśnione → Sprawy'};
+const zl = value => `${Number(value || 0).toLocaleString('pl-PL', {minimumFractionDigits: 2, maximumFractionDigits: 2})} zł`;
+
+async function loadWallet() {
+  try {
+    const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
+    const [{data: snaps, error: e1}, {data: journal, error: e2}, {data: month, error: e3}] = await Promise.all([
+      sb.from('hq_vinted_wallet_snapshots').select('captured_at,available,escrow,expected_escrow,open_sale_orders').order('captured_at', {ascending: false}).limit(1),
+      sb.from('hq_vinted_wallet_journal').select('window_end,kind,amount,balance,note').order('window_end', {ascending: false}).limit(12),
+      sb.from('hq_vinted_wallet_journal').select('kind,amount').eq('kind', 'WITHDRAWAL').gte('window_end', monthStart.toISOString()),
+    ]);
+    if (e1 || e2 || e3) throw e1 || e2 || e3;
+    const w = (snaps || [])[0];
+    if (!w) { $('walletState').textContent = '—'; $('walletNote').textContent = 'Brak odczytu portfela.'; return; }
+    const ok = Math.abs(Number(w.escrow) - Number(w.expected_escrow)) <= 0.5;
+    const withdrawn = (month || []).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+    $('walletState').textContent = `${zl(w.available)} dostępne`;
+    $('walletNote').textContent = `W drodze ${zl(w.escrow)} · otwarte sprzedaże w HQ ${zl(w.expected_escrow)} (${w.open_sale_orders}) ${ok ? '✓ zgodne' : '✗ różnica'} · wypłaty na konto w tym miesiącu ${zl(-withdrawn)} · odczyt ${dateTime(w.captured_at)}`;
+    const list = $('walletJournal'); list.replaceChildren();
+    for (const row of journal || []) {
+      const li = el('li');
+      li.append(el('time', dateTime(row.window_end)), el('span', `${JOURNAL[row.kind] || row.kind} · ${Number(row.amount) > 0 ? '+' : ''}${zl(row.amount)}${row.note ? ` · ${row.note}` : ''}`));
+      list.append(li);
+    }
+    if (!(journal || []).length) list.append(el('li', 'Dziennik zacznie się od pierwszej zmiany salda.'));
+  } catch (error) {
+    $('walletState').textContent = 'Nieznany';
+    $('walletNote').textContent = `Nie udało się pobrać portfela: ${error.message || error}`;
   }
 }
 
@@ -170,5 +202,5 @@ if (await shell('vinted-center.html')) {
     for (const k of Object.keys(args)) if (args[k] === '') delete args[k];
     run(selected.name, args);
   };
-  renderList(); loadHealth(); loadCalls();
+  renderList(); loadHealth(); loadWallet(); loadCalls();
 }

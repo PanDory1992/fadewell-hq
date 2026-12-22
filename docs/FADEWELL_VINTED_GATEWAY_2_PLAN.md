@@ -242,3 +242,11 @@ Nie uznajemy sukcesu na podstawie samego HTTP 200 lub zielonego workflow. Wdroż
 - Stare ogłoszenie sprzedane (zamówienie na Vinted) → nigdy relist. Stare ogłoszenie wciąż na koncie (ukryte, szkic, w weryfikacji, zamknięte, aktywne) → nie relist; kandydat czeka z dokładnym powodem na Twoją decyzję. Gdy stan konta jest nieznany (odczyt konta niedostępny), działa dawna reguła dwóch odczytów.
 - **Zamknięte ogłoszenia:** Vinted podaje „sposób zamknięcia” (21.12: wszystkie 54 zamknięte = „sold”). Zamówienie lub „sold” przy DEN sprzedanym w kanonie → SOLD. „Sold” bez zamówienia na Vinted przy wystawionym DEN → sprawa `LISTING_MARKED_SOLD_NO_ORDER` (ręczna sprzedaż z adnotacją w Akcjach). Inne zamknięcie → `LISTING_CLOSED_WITHOUT_ORDER`.
 - Stan na 22.12 po wdrożeniu: 85 wystawionych DEN widocznych, 52 sprzedane wyjaśnione, 75 starych sprzedaży bez ogłoszenia na koncie; Sprawy: 0. Pierwsze przebiegi: 160 ogłoszeń ze stanami, 2831 kategorii (15 jeansy, 13 spodnie), portfel „w drodze” 638,84 zł = 4 otwarte sprzedaże; Gmail w trybie zapasowym.
+
+## 20. Dziennik portfela Vinted – 22.12.2026
+
+- Historia portfela na Vinted wymaga silnego uwierzytelnienia (2FA) Miki, więc HQ jej nie czyta. Zamiast tego co godzinę zapisuje saldo (dostępne i w drodze) i każdą zmianę między dwoma odczytami tłumaczy zamówieniami (`hq_vinted_wallet_journal`):
+  nowa sprzedaż (w drodze +), sprzedaż anulowana (w drodze −), pieniądze dostępne po zakończeniu zamówienia (w drodze → dostępne), zakup opłacony z salda (dostępne − o dokładną kwotę zakupu z tej godziny), zwrot za anulowany zakup (dostępne + o dokładną kwotę), wypłata na konto bankowe (dostępne − bez żadnego zakupu w tej godzinie).
+- Każda zmiana niejednoznaczna (np. wypłata i zakup w tej samej godzinie, wzrost salda bez sprzedaży) → `UNEXPLAINED` → Sprawy (`WALLET_UNEXPLAINED`), zamykane z notatką. Dziennik to informacja o gotówce: nigdy nie zmienia Ledgera.
+- Test na danych próbnych (wycofany, bez śladu w bazie): wszystkie 5 scenariuszy rozpoznane poprawnie. Vinted Center pokazuje saldo, zgodność „w drodze” z otwartymi sprzedażami, wypłaty na konto w bieżącym miesiącu i ostatnie wpisy dziennika.
+- Naprawiony błąd Vinted Center: kafle „Ostatni pełny odczyt garderoby” i „Przebiegi kolektora” nie wypełniały się (przedwczesne `return`).
