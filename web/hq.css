@@ -160,3 +160,23 @@ dialog::backdrop { background: #24333d88; }
 
 .storefront-range{display:flex;gap:7px}.storefront-range button.active{background:var(--brown);border-color:var(--brown);color:#fff}.storefront-trend{display:grid;gap:8px}.trend-row{display:grid;grid-template-columns:46px minmax(120px,1fr) 92px;gap:9px;align-items:center;font-size:11px}.trend-row time{color:var(--muted)}.trend-row b{text-align:right;font:500 10px var(--label);letter-spacing:.04em}.trend-bars{display:grid;gap:2px}.trend-bars span{display:block;width:var(--w);min-width:2px;height:5px;background:var(--ink)}.trend-bars .pair{background:var(--brown)}.trend-bars .click{background:var(--green)}.storefront-pairs{margin-top:18px}.storefront-pairs .status.warning{color:var(--brown)}
 @media(max-width:780px){.storefront-range{margin-top:12px}.trend-row{grid-template-columns:40px minmax(100px,1fr) 78px}.storefront-pairs{padding:10px}}
+
+/* Collapsible sections ("Sprawy i system"): same rule and label language as .section-title. */
+.fold { margin: 0; border-bottom: 1px solid var(--line); scroll-margin-top: 20px; }
+.fold > summary { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 16px 0 13px; cursor: pointer; list-style: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary h2 { margin: 0; }
+.fold > summary h2:before { content: ""; display: inline-block; width: 24px; height: 2px; margin: 0 9px 4px 0; background: var(--brown); }
+.fold > summary .fold-meta { display: inline-flex; align-items: baseline; gap: 12px; color: var(--muted); font: 500 12px/1.2 var(--body); text-align: right; }
+.fold > summary .fold-meta:after { content: "+"; color: var(--ink); font: 400 24px/.7 var(--display); }
+.fold[open] > summary .fold-meta:after { content: "–"; }
+.fold > summary:hover h2 { color: var(--brown); }
+.fold > summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.fold > .fold-body { padding: 4px 0 22px; }
+.fold.needs-decision { border-left: 3px solid var(--brown); padding-left: 14px; }
+.fold.needs-decision > summary h2:after { content: "WYMAGA DECYZJI"; display: inline-block; margin-left: 10px; color: var(--brown); font: 600 10px/1 var(--label); letter-spacing: .12em; vertical-align: 2px; }
+.folds { margin-top: 34px; border-top: 1px solid var(--line); }
+.folds-label { margin: 34px 0 0; color: var(--muted); font: 600 11px/1 var(--label); letter-spacing: .12em; text-transform: uppercase; }
+.metric a.metric-link { color: inherit; text-decoration: none; }
+.metric a.metric-link:hover .label { color: var(--brown); }
+.session-alert { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; }

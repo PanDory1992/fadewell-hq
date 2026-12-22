@@ -1,60 +1,7 @@
 <!doctype html>
 <html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Vinted Center · HQ</title><link rel="stylesheet" href="hq.css">
-<style>
-.vc-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
-.vc-grid b.big{display:block;font-size:24px}
-.vc-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;align-items:start}
-.vc-caps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.cap{text-align:left;display:flex;flex-direction:column;gap:2px;overflow-wrap:anywhere}
-.cap[aria-pressed=true]{outline:2px solid currentColor}
-.vc-log{list-style:none;margin:0;padding:0}.vc-log li{padding:6px 0;border-top:1px solid rgba(127,127,127,.25)}
-.vc-log time{display:block;font-size:12px;opacity:.7}
-.vc-detail{position:sticky;top:12px}
-.vc-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto;font-size:12px}
-.vc-detail textarea{width:100%;min-height:110px;font-family:ui-monospace,monospace;font-size:12px}
-.link-button{background:none;border:0;padding:0;text-align:left;text-decoration:underline;cursor:pointer;color:inherit}
-@media(max-width:860px){.vc-grid,.vc-layout{grid-template-columns:1fr}.vc-caps{grid-template-columns:1fr}.vc-detail{position:static}}
-</style>
-<main>
-  <header class="top"><div><div class="eyebrow">Vinted · Gateway 2.0 · figurophobia/vinted-mcp</div><h1>Vinted Center</h1><p class="muted">Wszystkie 60 funkcji upstream w jednym miejscu. Odczyty działają na żywo, zapisy i checkout są zablokowane do Twojej decyzji.</p></div><span class="badge">Live</span></header>
-  <nav id="nav"></nav>
-  <div class="row-actions"><button id="login">Zaloguj przez GitHub</button><button id="logout" hidden class="secondary">Wyloguj</button><span id="status" class="muted small"></span></div>
-  <section id="app" hidden>
-    <div class="vc-grid">
-      <article class="card"><span class="muted small">Sesja Gateway</span><b class="big" id="sessionState">…</b><p class="muted small" id="sessionNote"></p>
-        <div class="row-actions"><button id="relogin" class="secondary">Zaloguj ponownie do Vinted</button></div>
-        <p class="small" id="reloginNote" role="status"></p>
-        <details class="small"><summary>Jak to działa / pierwsze uruchomienie</summary><p class="muted small">Przycisk otwiera na tym komputerze <code>RUN_VINTED_GATEWAY_LOGIN.cmd</code> (folder Vinted) z jednorazowym biletem ważnym 20 min. Logujesz się w osobnym oknie, a skrypt sam odsyła nową sesję do HQ: bez schowka i bez GitHuba. Za pierwszym razem uruchom ten plik raz dwuklikiem, żeby Windows nauczył się otwierać przycisk. Przeglądarka zapyta, czy otworzyć aplikację: zgódź się.</p></details>
-      </article>
-      <article class="card"><span class="muted small">Ostatni pełny odczyt garderoby</span><b class="big" id="lastRead">…</b><p class="muted small" id="lastReadNote"></p></article>
-      <article class="card"><span class="muted small">Przebiegi kolektora</span><ul class="vc-log" id="runs"></ul></article>
-      <article class="card"><span class="muted small">Portfel Vinted (dziennik odtwarzany co godzinę, bez historii z 2FA)</span><b class="big" id="walletState">…</b><p class="muted small" id="walletNote"></p><ul class="vc-log" id="walletJournal"></ul></article>
-    </div>
-    <div class="row-actions" id="shortcuts" aria-label="Szybkie odczyty"></div>
-    <div class="vc-layout">
-      <div>
-        <h2>API Explorer</h2>
-        <div class="toolbar"><input id="search" type="search" placeholder="Nazwa funkcji lub parametr" aria-label="Szukaj funkcji"><select id="kind" aria-label="Rodzaj funkcji"><option value="all">Wszystkie</option><option value="read">Odczyt (LIVE)</option><option value="write">Zapis</option><option value="automation">Automatyzacja</option><option value="checkout">Checkout</option></select></div>
-        <p class="muted small" id="count"></p>
-        <div class="vc-caps" id="cards"></div>
-        <h2>Ostatnie wywołania</h2>
-        <ul class="vc-log" id="calls"></ul>
-      </div>
-      <article class="card vc-detail">
-        <h2 id="detailTitle">Wybierz funkcję</h2>
-        <p class="muted small" id="detailKind"></p>
-        <pre id="signature"></pre>
-        <label class="small" for="args">Parametry (JSON)</label>
-        <textarea id="args" spellcheck="false"></textarea>
-        <div class="row-actions"><button id="run" disabled>Wykonaj</button></div>
-        <p class="small" id="policy"></p>
-        <p class="small" id="state" role="status"></p>
-        <pre id="result"></pre>
-      </article>
-    </div>
-  </section>
-</main>
-<script src="vinted-center-data.js"></script>
-<script type="module" src="vinted-center.js?v=20261222-wallet"></script>
+<meta http-equiv="refresh" content="0; url=operations.html#vinted-center">
+<script>location.replace('operations.html#vinted-center');</script>
+<main><p class="notice">Vinted Center jest teraz częścią zakładki <a class="text-link" href="operations.html#vinted-center">Sprawy i system</a>.</p></main>
 </html>
