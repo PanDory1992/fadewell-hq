@@ -25,10 +25,6 @@ HIDDEN_FROM_BUYERS = ('is_closed', 'is_hidden', 'is_draft', 'is_processing')
 
 def enabled(env=None) -> bool:
     env = os.environ if env is None else env
-    if (env.get('VINTED_TRANSPORT') or 'gateway').strip().lower() == 'legacy':
-        return False
-    if (env.get('HQ_VG2_ACCOUNT_READ') or 'true').strip().lower() in {'0', 'false', 'no', 'off'}:
-        return False
     return bool(env.get('SUPABASE_URL') and env.get('SUPABASE_SERVICE_ROLE_KEY'))
 
 

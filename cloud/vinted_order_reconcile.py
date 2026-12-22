@@ -195,10 +195,25 @@ def needs_detail(obs: dict, prior: dict) -> bool:
 
 
 # ------------------------------------------------------------------ main
+def orders_fresh(hq: 'Hq', minutes: str) -> bool:
+    """For the :32 retry run: True when the last successful orders read is newer than ``minutes``."""
+    if not minutes.strip():
+        return False
+    rows = hq.rows('hq_vinted_primary_health', {'select': 'orders_ok_at', 'singleton': 'eq.true'})
+    last = (rows[0] or {}).get('orders_ok_at') if rows else None
+    if not last:
+        return False
+    age = datetime.now(timezone.utc) - datetime.fromisoformat(last.replace('Z', '+00:00'))
+    return age.total_seconds() < int(minutes) * 60
+
+
 def main() -> int:
     env = dict(os.environ)
     from vinted_upstream_gateway import GatewayStop, SupabaseStore, build, up_http
     hq = Hq(env['SUPABASE_URL'], env['SUPABASE_SERVICE_ROLE_KEY'])
+    if orders_fresh(hq, env.get('HQ_ORDER_ONLY_IF_STALE_MIN') or ''):
+        print('Orders read is fresh; retry run skips it (no Vinted request).')
+        return 0
     health = {'mode': MODE}
     try:
         gateway = build(env.get('VINTED_GATEWAY_SESSION_SEED', ''), store=SupabaseStore.from_env(env),

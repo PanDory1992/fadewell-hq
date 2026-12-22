@@ -44,8 +44,6 @@ class AccountWardrobeTests(unittest.TestCase):
     def test_switches(self):
         base = {"SUPABASE_URL": "u", "SUPABASE_SERVICE_ROLE_KEY": "k"}
         self.assertTrue(acc.enabled(base))
-        self.assertFalse(acc.enabled({**base, "VINTED_TRANSPORT": "legacy"}))
-        self.assertFalse(acc.enabled({**base, "HQ_VG2_ACCOUNT_READ": "false"}))
         self.assertFalse(acc.enabled({}))
 
     def test_session_problem_falls_back_to_public_read(self):

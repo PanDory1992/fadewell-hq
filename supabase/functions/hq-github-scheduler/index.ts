@@ -2,15 +2,18 @@ const projectUrl = Deno.env.get('SUPABASE_URL')!;
 const cronSecret = Deno.env.get('VINTED_COLLECTOR_CRON_SECRET')!;
 const githubToken = Deno.env.get('GITHUB_WORKFLOW_DISPATCH_TOKEN')!;
 const repository = 'PanDory1992/fadewell-hq';
-// Allowed workflows and the fixed inputs each one is dispatched with.
-// vinted-cloud-sync.yml: hourly wardrobe collection through Gateway v2
-// (replaces the direct Edge fetch that Vinted answers with 403).
-const workflows = new Map<string, Record<string, string> | null>([
-  ['storefront-sync.yml', null],
-  ['gmail-sync-watchdog.yml', null],
-  ['vinted-cloud-sync.yml', { mode: 'scheduled' }],
-  // Vinted Center worker: woken by queue_hq_vinted_chat_call / pending relists.
-  ['vinted-gateway-tool.yml', null],
+// Allowed dispatches: name -> workflow file and the fixed inputs it runs with.
+// This is the only scheduler of the Vinted work (pg_cron calls it):
+// vinted-cloud-sync.yml "scheduled" (:07) and "retry" (:32, only when the :07
+// read did not land), Storefront, the Vinted Center worker and pending
+// purchase photos. Night slots are decided in the database.
+const workflows = new Map<string, { file: string; inputs: Record<string, string> | null }>([
+  ['storefront-sync.yml', { file: 'storefront-sync.yml', inputs: null }],
+  ['gmail-sync-watchdog.yml', { file: 'gmail-sync-watchdog.yml', inputs: null }],
+  ['vinted-cloud-sync.yml', { file: 'vinted-cloud-sync.yml', inputs: { mode: 'scheduled' } }],
+  ['vinted-cloud-sync-retry', { file: 'vinted-cloud-sync.yml', inputs: { mode: 'retry' } }],
+  ['vinted-gateway-tool.yml', { file: 'vinted-gateway-tool.yml', inputs: null }],
+  ['purchase-photo-capture.yml', { file: 'purchase-photo-capture.yml', inputs: null }],
 ]);
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
@@ -36,10 +39,11 @@ Deno.serve(async request => {
 
   const payload = await request.json().catch(() => ({}));
   const workflow = String(payload?.workflow || '');
-  if (!workflows.has(workflow)) return json({ error: 'Unsupported workflow.' }, 400);
+  const target = workflows.get(workflow);
+  if (!target) return json({ error: 'Unsupported workflow.' }, 400);
 
   const response = await fetch(
-    `https://api.github.com/repos/${repository}/actions/workflows/${workflow}/dispatches`,
+    `https://api.github.com/repos/${repository}/actions/workflows/${target.file}/dispatches`,
     {
       method: 'POST',
       headers: {
@@ -49,7 +53,7 @@ Deno.serve(async request => {
         'user-agent': 'fadewell-hq-supabase-scheduler',
         'x-github-api-version': '2022-11-28',
       },
-      body: JSON.stringify(workflows.get(workflow) ? { ref: 'main', inputs: workflows.get(workflow) } : { ref: 'main' }),
+      body: JSON.stringify(target.inputs ? { ref: 'main', inputs: target.inputs } : { ref: 'main' }),
       signal: AbortSignal.timeout(15_000),
     },
   ).catch(error => new Response(String(error), { status: 599 }));

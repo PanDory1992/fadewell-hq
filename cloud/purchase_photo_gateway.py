@@ -4,7 +4,7 @@ Same interface and the same endpoints as ``purchase_photo_capture.Vinted``
 (orders, transaction, listing, photo), but every Vinted request goes through
 the pinned figurophobia/vinted-mcp client with the shared Gateway session
 (Supabase store; upstream refreshes on 401 and the rotation is saved at once).
-Selected with VINTED_TRANSPORT=gateway; the legacy class stays for rollback.
+The only buyer path since 22.12.2026 (the legacy cookie session was removed).
 """
 from __future__ import annotations
 

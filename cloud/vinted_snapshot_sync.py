@@ -5,7 +5,6 @@ import html, json, os, re, time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import cloudscraper
 import requests
 from listing_resolver import best_match
 from vinted_transport import vinted_session
@@ -107,8 +106,10 @@ def begin_collector_run():
         headers={**DB_HEADERS, "Content-Type": "application/json"},
         json={
             "p_source": COLLECTOR_SOURCE,
-            "p_stale_after_minutes": 70 if COLLECTOR_MODE == "watchdog" else 0,
-            "p_force": COLLECTOR_MODE in ("manual", "degraded"),
+            # "retry" (the :32 re-run of a failed hourly read) collects only
+            # when the last complete snapshot is older than 40 minutes.
+            "p_stale_after_minutes": 40 if COLLECTOR_MODE == "retry" else 0,
+            "p_force": COLLECTOR_MODE == "manual",
         }, timeout=60,
     )
     response.raise_for_status()
