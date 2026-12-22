@@ -1,8 +1,9 @@
 name: Vinted Order Reconciliation
 
-# Nightly: Vinted sales and purchases (owner Gateway session, read-only) vs
-# the Ledger. Facts go to hq_vinted_order_observations; discrepancies appear
-# in HQ Sprawy. The Ledger is never changed here. Logs carry counts only.
+# Nightly full pass (75 days, category refresh) of the Vinted orders job that
+# also runs hourly inside the collector. Bookings follow the owner's rules in
+# apply_hq_vinted_order_bookings; discrepancies appear in HQ Sprawy.
+# Logs carry counts only.
 on:
   schedule:
     - cron: '41 2 * * *'
@@ -33,4 +34,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
+          HQ_ORDER_MODE: nightly
+          HQ_ORDER_BOOKINGS: ${{ vars.HQ_ORDER_BOOKINGS || 'true' }}
         run: python vinted_order_reconcile.py

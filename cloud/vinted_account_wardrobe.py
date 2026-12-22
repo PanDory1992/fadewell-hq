@@ -36,6 +36,54 @@ def buyer_visible(item: dict) -> bool:
     return not any(item.get(flag) is True for flag in HIDDEN_FROM_BUYERS)
 
 
+def listing_state(item: dict) -> str:
+    """State of one listing on the owner's account (closed first: a sold listing is closed)."""
+    if item.get('is_closed') is True:
+        return 'CLOSED'
+    if item.get('is_draft') is True:
+        return 'DRAFT'
+    if item.get('is_hidden') is True:
+        return 'HIDDEN'
+    if item.get('is_processing') is True:
+        return 'UNDER_REVIEW'
+    if item.get('is_reserved') is True:
+        return 'RESERVED'
+    return 'ACTIVE'
+
+
+def state_rows(items) -> list:
+    rows = []
+    for item in items:
+        price = item.get('price')
+        amount = price.get('amount') if isinstance(price, dict) else price
+        try:
+            amount = float(amount) if amount not in (None, '') else None
+        except (TypeError, ValueError):
+            amount = None
+        rows.append({'vinted_item_id': str(item['id']), 'state': listing_state(item), 'title': item.get('title'),
+                     'price_pln': amount,
+                     'flags': {flag: item.get(flag) for flag in ('is_closed', 'is_draft', 'is_hidden', 'is_processing',
+                                                                 'is_reserved', 'is_visible', 'item_closing_action')
+                               if flag in item}})
+    return rows
+
+
+def persist_states(env, items, read_at: str) -> None:
+    """Record the complete account read (every listing with its state). Never fatal."""
+    import requests
+    url, key = env.get('SUPABASE_URL'), env.get('SUPABASE_SERVICE_ROLE_KEY')
+    headers = {'apikey': key, 'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
+    try:
+        r = requests.post(f'{url.rstrip("/")}/rest/v1/rpc/record_hq_vinted_listing_states', headers=headers, timeout=60,
+                          json={'p': state_rows(items), 'p_read_at': read_at})
+        r.raise_for_status()
+        requests.post(f'{url.rstrip("/")}/rest/v1/rpc/record_hq_vinted_primary_health', headers=headers, timeout=30,
+                      json={'p': {'account_ok': True}}).raise_for_status()
+        print(f'Listing states recorded: {r.json()}')
+    except Exception as exc:  # the snapshot must not stop because of this
+        print(f'::warning title=Listing states not recorded::{type(exc).__name__}')
+
+
 def read_pages(client_get, user_id: int, *, anchor: Optional[int] = None) -> Optional[dict]:
     """Read every wardrobe page; ``None`` unless the read is complete and clean."""
     items: dict = {}
@@ -93,10 +141,13 @@ def account_items_or_none(user_id: int, env=None) -> Optional[list]:
     if read is None:
         print(f'Account wardrobe read incomplete (statuses {gateway.guard.statuses}); using the public read')
         return None
+    from datetime import datetime, timezone
+    persist_states(env, read['items'].values(), datetime.now(timezone.utc).isoformat())
     visible = [item for item in read['items'].values() if buyer_visible(item)]
     print(f"Account wardrobe read: {len(read['items'])} listings on the account, {len(visible)} visible to buyers, "
           f"{gateway.guard.attempts} Vinted request(s)")
     return visible
 
 
-__all__ = ['HIDDEN_FROM_BUYERS', 'account_items_or_none', 'buyer_visible', 'enabled', 'read_pages']
+__all__ = ['HIDDEN_FROM_BUYERS', 'account_items_or_none', 'buyer_visible', 'enabled', 'listing_state', 'persist_states',
+           'read_pages', 'state_rows']

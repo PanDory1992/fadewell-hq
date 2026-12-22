@@ -58,9 +58,22 @@ class AccountWardrobeTests(unittest.TestCase):
                  {"id": 3, "user_id": OWNER, "is_hidden": True}]
         gateway = SimpleNamespace(client=SimpleNamespace(get=lambda *a, **k: page(items)),
                                   guard=SimpleNamespace(attempts=1, statuses=[200]))
-        with patch("vinted_upstream_gateway.build", return_value=gateway):
+        with patch("vinted_upstream_gateway.build", return_value=gateway), \
+             patch("vinted_account_wardrobe.persist_states") as persist:
             visible = acc.account_items_or_none(OWNER, {"SUPABASE_URL": "u", "SUPABASE_SERVICE_ROLE_KEY": "k"})
         self.assertEqual([(i["id"], i["view_count"]) for i in visible], [(1, 41)])
+        self.assertEqual(len(list(persist.call_args.args[1])), 3)  # every listing, visible or not
+
+    def test_listing_states(self):
+        self.assertEqual(acc.listing_state({"is_closed": True, "is_hidden": True}), "CLOSED")
+        self.assertEqual(acc.listing_state({"is_hidden": True}), "HIDDEN")
+        self.assertEqual(acc.listing_state({"is_draft": True}), "DRAFT")
+        self.assertEqual(acc.listing_state({"is_processing": True}), "UNDER_REVIEW")
+        self.assertEqual(acc.listing_state({"is_reserved": True}), "RESERVED")
+        self.assertEqual(acc.listing_state({}), "ACTIVE")
+        rows = acc.state_rows([{"id": 5, "title": "T", "price": {"amount": "99.0"}, "is_closed": True}])
+        self.assertEqual(rows, [{"vinted_item_id": "5", "state": "CLOSED", "title": "T", "price_pln": 99.0,
+                                 "flags": {"is_closed": True}}])
 
     def test_collector_prefers_account_read_and_falls_back(self):
         import vinted_snapshot_sync as sync
