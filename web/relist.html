@@ -25,7 +25,7 @@
     <article class="card" id="panel"></article>
     <div class="section-title"><h2>Historia relistów tego DEN</h2></div>
     <div id="history"></div>
-    <p class="muted small">Zasady: ten sam DEN najwyżej raz na 30 dni (liczą się też relisty zrobione ręcznie w Vinted), najwyżej 3 relisty dziennie, jeden w toku naraz. Tylko aktywne ogłoszenie bez zamówienia. Przed usunięciem HQ zapisuje kopię danych i zdjęć. Ledger nie jest edytowany — udany relist dopisuje nowe zdarzenie „Wystawienie”.</p>
+    <p class="muted small">Zasady: jeden relist w toku naraz, tylko aktywne ogłoszenie bez zamówienia. Przed usunięciem HQ zapisuje kopię danych i zdjęć. Ledger nie jest edytowany — udany relist dopisuje nowe zdarzenie „Wystawienie”.</p>
   </section>
 </main>
 <script type="module">
@@ -58,7 +58,7 @@ function renderItem(){
   if(!item){$('itemCard').innerHTML=`<p class="notice">Nie ma DEN ${safe(itemId)}.</p>`;return;}
   const photo=snapshot?.photo_url||item.last_photo_url;
   $('itemCard').innerHTML=`<div class="two-col"><div><div class="eyebrow">${safe(item.item_id)}</div><h2>${safe(itemTitle(item))}</h2><div class="detail-grid"><div><span class="muted small">Cena na Vinted</span><br><b>${money(item.live_list_price)}</b></div><div><span class="muted small">Ogłoszenie</span><br><b>${item.listing_url?`<a class="text-link" target="_blank" rel="noreferrer" href="${safe(item.listing_url)}">${safe(item.vinted_item_id)}</a>`:'—'}</b></div><div><span class="muted small">Stan na koncie</span><br><b>${safe(limits?.listing_state||'—')}</b></div><div><span class="muted small">Polubienia · wyświetlenia</span><br><b>${snapshot?`${safe(snapshot.favourites??'—')} · ${safe(snapshot.views??'—')}`:'—'}</b></div></div><p class="row-actions"><a class="button secondary" href="ledger.html?item=${encodeURIComponent(item.item_id)}">Wróć do DEN</a></p></div>${photo?`<img class="photo large" src="${safe(photo)}" alt="">`:''}</div>`;
-  $('limits').textContent=limits?`dziś ${limits.today_count}/${limits.today_limit} relistów${limits.last_relist_at?` · ostatni relist tego DEN ${dateTime(limits.last_relist_at)}`:''}`:'';
+  $('limits').textContent=limits?`dziś ${limits.today_count} relistów${limits.last_relist_at?` · ostatni relist tego DEN ${dateTime(limits.last_relist_at)}`:''}`:'';
 }
 
 function steps(job){return(job.steps||[]).length?`<ul class="rl-steps">${job.steps.map(s=>`<li><span class="${s.ok?'ok':'bad'}">${s.ok?'✓':'✕'}</span> ${safe(STEP[s.step]||s.step)}${s.note?` <span class="muted small">· ${safe(s.note)}</span>`:''} <span class="muted small">· ${safe(dateTime(s.at))}</span></li>`).join('')}</ul>`:'';}

@@ -14,7 +14,7 @@ for (const signature of [
   assert.match(migration, new RegExp(`revoke all on function public\\.${signature.replace(/[()]/g, '\\$&')}`));
 }
 assert.match(scheduler, /VINTED_COLLECTOR_CRON_SECRET/, 'the scheduler must require the private cron credential');
-assert.match(scheduler, /new Map<string, Record<string, string> \| null>\(\[\n  \['storefront-sync\.yml', null\],\n  \['gmail-sync-watchdog\.yml', null\],\n  \['vinted-cloud-sync\.yml', \{ mode: 'scheduled' \}\],\n\]\)/, 'the scheduler workflow allow-list must stay closed, with fixed inputs');
+assert.match(scheduler, /new Map<string, Record<string, string> \| null>\(\[\n  \['storefront-sync\.yml', null\],\n  \['gmail-sync-watchdog\.yml', null\],\n  \['vinted-cloud-sync\.yml', \{ mode: 'scheduled' \}\],\n  \/\/ Vinted Center worker: woken by queue_hq_vinted_chat_call \/ pending relists\.\n  \['vinted-gateway-tool\.yml', null\],\n\]\)/, 'the scheduler workflow allow-list must stay closed, with fixed inputs');
 assert.doesNotMatch(scheduler, /payload\?\.inputs|payload\.inputs/, 'callers must not choose workflow inputs');
 assert.match(scheduler, /GITHUB_WORKFLOW_DISPATCH_TOKEN/, 'the scheduler must use a server-side GitHub token');
 

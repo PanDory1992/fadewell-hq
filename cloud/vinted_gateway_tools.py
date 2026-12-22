@@ -6,10 +6,17 @@ a workflow run cancelled by GitHub's concurrency rules loses no call.
 
 * The 29 read tools run LIVE: the upstream tool function itself
   (``vinted_mcp.mcp_server``) on the shared Gateway session, behind the guard.
-* The 27 write/automation tools and the 4 checkout tools are BLOCKED here;
+* The 27 write/automation tools and the 4 checkout tools are BLOCKED here
+  (except the four owner-confirmed chat writes below);
   the guard would refuse their requests anyway.
 * Results are stored for the owner only (RLS) and never printed: inbox and
   orders are private. Logs show call ids, tool names and states only.
+* Four writes run only when Miki confirmed them in a Claude chat
+  (``requested_via='CHAT'`` with ``approved_at``, queued through
+  ``queue_hq_vinted_chat_call``): edit_item (price, title, description,
+  measurements), send_message (reply), respond_offer, counter_offer. The guard
+  opens exactly that one endpoint for that one call. Calls from the HQ page
+  stay read-only.
 * The owner's one-click relist jobs (``hq_vinted_relist_jobs``) run first,
   through ``vinted_relist`` (at most one relist and three previews per run).
   That is the only place where the guard opens a write, one step at a time.
@@ -29,6 +36,36 @@ from vinted_gateway_v2 import CAPABILITIES, Kind
 from vinted_upstream_gateway import UPSTREAM_SHA, ConfigError, GatewayStop, SupabaseStore, build, up_http
 
 MAX_CALLS_PER_RUN = 10
+CHAT_WRITES = frozenset({'edit_item', 'send_message', 'respond_offer', 'counter_offer'})
+EDITABLE = frozenset({'item', 'price', 'title', 'description', 'measurement_width', 'measurement_length'})
+
+
+def chat_write_endpoint(capability: str, args: dict) -> tuple[str, str]:
+    """The single (METHOD, path) a confirmed chat write may use; ValueError when the arguments go wider."""
+    keys = set(args)
+    if capability == 'edit_item':
+        if not keys <= EDITABLE or 'item' not in keys or len(keys) < 2:
+            raise ValueError('edycja: tylko cena, tytuł, opis i wymiary jednego ogłoszenia')
+        return ('PUT', f"/api/v2/item_upload/items/{int(args['item'])}")
+    if capability == 'send_message':
+        if keys != {'conversation_id', 'text'} or not str(args['text']).strip():
+            raise ValueError('wiadomość: tylko odpowiedź w istniejącej rozmowie')
+        return ('POST', f"/messaging/main/conversations/{int(args['conversation_id'])}/replies")
+    if capability == 'respond_offer':
+        if keys != {'transaction_id', 'offer_request_id', 'accept'} or not isinstance(args['accept'], bool):
+            raise ValueError('oferta: transaction_id, offer_request_id i decyzja')
+        action = 'accept' if args['accept'] else 'reject'
+        return ('PUT', f"/api/v2/transactions/{int(args['transaction_id'])}/offer_requests/{int(args['offer_request_id'])}/{action}")
+    if capability == 'counter_offer':
+        if keys != {'transaction_id', 'price'} or float(args['price']) <= 0:
+            raise ValueError('kontroferta: transaction_id i cena')
+        return ('POST', f"/api/v2/transactions/{int(args['transaction_id'])}/offers")
+    raise ValueError('ta funkcja nie jest dopuszczona do zapisu z czatu')
+
+
+def confirmed_chat_write(call: dict) -> bool:
+    return (call.get('capability') in CHAT_WRITES and call.get('requested_via') == 'CHAT'
+            and bool(call.get('approved_at')) and bool((call.get('approval') or {}).get('confirmed_words')))
 MAX_RELIST_PREVIEWS_PER_RUN = 3
 RELIST_BUCKET = 'hq-relist-photos'
 MAX_RESULT_CHARS = 200_000
@@ -207,14 +244,20 @@ def main() -> int:
             break
         cid, capability, arguments = call['id'], call['capability'], call.get('arguments') or {}
         state, mode, result, error = 'FAILED', 'LIVE', None, None
-        if capability not in LIVE:
+        write = confirmed_chat_write(call)
+        if capability not in LIVE and not write:
             state, mode, error = 'BLOCKED', 'BLOCKED', BLOCK_REASON[CAPABILITIES[capability]]
         elif not _matches(contracts[capability], arguments):
             error = 'Nieprawidłowe parametry dla tej funkcji (sprawdź sygnaturę).'
         else:
             try:
                 open_gateway()
-                result = jsonable(execute(gateway, capability, arguments))
+                if write:
+                    endpoint = chat_write_endpoint(capability, arguments)
+                    with vinted_relist.opened(gateway.guard, endpoint):
+                        result = jsonable(execute(gateway, capability, arguments))
+                else:
+                    result = jsonable(execute(gateway, capability, arguments))
                 state = 'DONE'
                 if isinstance(result, dict) and result.get('ok') is False:
                     state, error = 'FAILED', str(result.get('error') or result.get('status') or 'Vinted odrzucił żądanie')[:500]
@@ -223,6 +266,9 @@ def main() -> int:
             except GatewayStop as exc:
                 error = ('Vinted odmówił dostępu (403); dalsze żądania w tym przebiegu wstrzymane.'
                          if exc.reason == 'denied_latched' else f'Gateway zatrzymał żądanie: {exc.reason}')
+            except up_http.UnknownOutcomeError:
+                error = ('Wynik nieznany: połączenie zerwało się w trakcie zapisu. Sprawdź stan na Vinted, '
+                         'zanim zlecisz to ponownie (HQ niczego nie ponawia samo).')
             except (up_http.ApiError, ValueError, TypeError, KeyError) as exc:
                 error = str(exc)[:500] or type(exc).__name__
         hq.finish(cid, state, mode, result, error)
