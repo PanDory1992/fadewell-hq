@@ -114,7 +114,7 @@ begin
     when open_order then 'To ogłoszenie ma zamówienie na Vinted — relist niedozwolony.'
     when st.state is null then 'HQ jeszcze nie widziało tego ogłoszenia w odczycie konta.'
     when st.state <> 'ACTIVE' then format('Ogłoszenie nie jest aktywne na koncie (stan: %s).', st.state)
-    when st.last_seen_at < now() - interval '3 hours' then 'Odczyt konta jest starszy niż 3 godziny — poczekaj na kolektor.'
+    when st.last_seen_at < now() - interval '4 hours' then 'Odczyt konta jest starszy niż 4 godziny — poczekaj na kolektor.'
     when last_relist is not null and last_relist > now() - interval '30 days'
       then format('Ten DEN był relistowany %s — kolejny relist możliwy od %s.',
                   to_char(last_relist at time zone 'Europe/Warsaw', 'DD.MM.YYYY'),

@@ -161,7 +161,12 @@ def drain_relists(hq: 'Hq', open_gateway, run_id: str) -> dict[str, int]:
             raise
         if job['state'] == 'PREVIEW_QUEUED':
             previews += 1
-            out = vinted_relist.run_preview(gateway.client, job, hq.patch_relist)
+            try:
+                out = vinted_relist.run_preview(gateway.client, job, hq.patch_relist)
+            except Exception as exc:  # read-only step: nothing changed on Vinted
+                out = {'state': 'PREVIEW_FAILED'}
+                hq.patch_relist(job['id'], {'state': 'PREVIEW_FAILED', 'finished_at': datetime.now(timezone.utc).isoformat(),
+                                            'error': f'Podgląd przerwany: {str(exc)[:200] or type(exc).__name__}'})
         else:
             executions += 1
             photos = vinted_relist.Photos(hq.storage_get, hq.storage_put, fetch_photo, vinted_relist.new_workdir())
@@ -194,6 +199,8 @@ def main() -> int:
         relists = drain_relists(hq, open_gateway, run_id)
     except ConfigError as exc:
         print(f'::error title=Relist not started::Gateway session invalid ({type(exc).__name__})')
+    except Exception as exc:  # the call queue still runs; a running relist expires to NEEDS_CHECK
+        print(f'::error title=Relist worker stopped::{type(exc).__name__}')
     for _ in range(MAX_CALLS_PER_RUN):
         call = hq.claim(run_id)
         if call is None:

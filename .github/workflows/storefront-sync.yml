@@ -1,5 +1,7 @@
 name: Sync FADEWELL Storefront
 
+# Dispatched hourly at :37 by pg_cron (dispatch_hq_storefront); at night
+# (01:00-09:00 Warsaw) only at 01, 04 and 07.
 on:
   workflow_dispatch:
 
@@ -42,7 +44,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python cloud/storefront_health_check.py --max-age-minutes 75
+        run: python cloud/storefront_health_check.py --max-age-minutes 200
       - name: Keep persistent failure visible without notification spam
         if: steps.refresh.outcome == 'failure'
         run: echo "::warning title=Storefront collector stale::The failed refresh is recorded in HQ health; repeated dispatches stay non-paging."

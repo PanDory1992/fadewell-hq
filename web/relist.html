@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relist · FADEWELL HQ</title><link rel="stylesheet" href="hq.css">
+<style>
+.rl-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px;margin:10px 0}
+.rl-photos img{width:100%;aspect-ratio:3/4;object-fit:cover;border:1px solid var(--line)}
+.rl-choice{display:block;border:1px solid var(--line);padding:12px 14px;margin:8px 0}
+.rl-choice>label{cursor:pointer;display:flex;align-items:center;gap:10px;margin:0;text-transform:none}
+.rl-choice input[type=radio]{width:auto;height:auto;margin:0;flex:none;accent-color:var(--brown)}
+.rl-choice input[type=file]{display:block;margin-top:6px}
+.rl-choice input{margin-right:8px}
+.rl-choice.selected{border-color:var(--brown)}
+.rl-choice p{margin:6px 0 0 26px}
+.rl-steps{list-style:none;padding:0;margin:8px 0}
+.rl-steps li{padding:3px 0;border-bottom:1px dashed var(--line)}
+.rl-desc{white-space:pre-wrap;max-height:220px;overflow:auto}
+.rl-sub{margin-left:24px}
+</style>
+<main>
+  <header class="top"><div><div class="eyebrow">FADEWELL HQ · RELIST</div><h1>Relist</h1><p class="muted">Jeden przedmiot naraz, najpierw podgląd, potem Twoje potwierdzenie. Domyślnie do szkicu: zdjęcia podmieniasz i publikujesz sam w Vinted.</p></div><span class="badge">Zapis na Vinted tylko na Twoje polecenie</span></header>
+  <nav id="nav"></nav><div class="row-actions"><button id="login">Zaloguj przez GitHub</button><button id="logout" hidden class="secondary">Wyloguj</button><span id="status" class="muted small"></span></div>
+  <section id="app" hidden>
+    <article class="card" id="itemCard"><p class="muted">Ładowanie…</p></article>
+    <div class="section-title"><h2>Relist</h2><span id="limits" class="muted small"></span></div>
+    <article class="card" id="panel"></article>
+    <div class="section-title"><h2>Historia relistów tego DEN</h2></div>
+    <div id="history"></div>
+    <p class="muted small">Zasady: ten sam DEN najwyżej raz na 30 dni (liczą się też relisty zrobione ręcznie w Vinted), najwyżej 3 relisty dziennie, jeden w toku naraz. Tylko aktywne ogłoszenie bez zamówienia. Przed usunięciem HQ zapisuje kopię danych i zdjęć. Ledger nie jest edytowany — udany relist dopisuje nowe zdarzenie „Wystawienie”.</p>
+  </section>
+</main>
+<script type="module">
+import{shell,$,safe,money,sb,dateTime,itemTitle}from'./hq.js?v=20261202-live-refresh';
+
+const params=new URLSearchParams(location.search);
+let itemId=params.get('item'),item=null,limits=null,jobs=[],snapshot=null,poll=null,choice={mode:'DRAFT',photos:'NEW'},files=[];
+const OPEN=['PREVIEW_QUEUED','PREVIEW_READY','QUEUED','RUNNING','DRAFT_READY','FAILED','NEEDS_CHECK'];
+const STATE={PREVIEW_QUEUED:'Przygotowuję podgląd',PREVIEW_READY:'Podgląd gotowy',PREVIEW_FAILED:'Podgląd niemożliwy',QUEUED:'W kolejce',RUNNING:'W toku',DRAFT_READY:'Szkic gotowy',DONE:'Zakończony',FAILED:'Nieudany',NEEDS_CHECK:'Wymaga sprawdzenia',CANCELLED:'Anulowany'};
+const STEP={read:'Odczyt ogłoszenia',backup:'Kopia danych i zdjęć w HQ',draft:'Szkic utworzony na Vinted',delete:'Stare ogłoszenie usunięte',wait_gone:'Vinted potwierdził zniknięcie starego',publish:'Nowe ogłoszenie opublikowane',link:'DEN przeniesiony na nowe ogłoszenie',check_old:'Sprawdzenie, że stare zniknęło',found_copy:'Znaleziono już opublikowaną kopię',error:'Przerwanie'};
+const level=s=>['DONE','PREVIEW_READY','DRAFT_READY'].includes(s)?'ok':['FAILED','NEEDS_CHECK','PREVIEW_FAILED'].includes(s)?'bad':'warning';
+const current=()=>{const j=jobs[0];return j&&OPEN.includes(j.state)?j:null};
+const say=(text,cls='muted small')=>{const el=$('panelNote');if(el){el.textContent=text;el.className=cls;}};
+
+async function wake(){try{await sb.functions.invoke('hq-vinted-tools',{body:{action:'wake'}});}catch{}}
+
+async function load(){
+  if(!itemId&&params.get('job')){const{data}=await sb.from('hq_vinted_relist_jobs').select('item_id').eq('id',params.get('job')).maybeSingle();itemId=data?.item_id||null;}
+  if(!itemId){$('itemCard').innerHTML='<p class="notice">Otwórz relist z karty DEN w Ledgerze.</p>';$('panel').hidden=true;return;}
+  const[itemRes,jobsRes,limRes]=await Promise.all([
+    sb.from('hq_ledger_items').select('*').eq('item_id',itemId).maybeSingle(),
+    sb.from('hq_vinted_relist_jobs').select('*').eq('item_id',itemId).order('requested_at',{ascending:false}).limit(10),
+    sb.rpc('hq_relist_limits',{p_item_id:itemId})]);
+  item=itemRes.data;jobs=jobsRes.data||[];limits=limRes.data||null;
+  if(item?.vinted_item_id){const{data}=await sb.from('hq_listing_snapshots').select('views,favourites,captured_at,photo_url').eq('vinted_item_id',String(item.vinted_item_id)).order('captured_at',{ascending:false}).limit(1);snapshot=data?.[0]||null;}
+  render();
+}
+
+function renderItem(){
+  if(!item){$('itemCard').innerHTML=`<p class="notice">Nie ma DEN ${safe(itemId)}.</p>`;return;}
+  const photo=snapshot?.photo_url||item.last_photo_url;
+  $('itemCard').innerHTML=`<div class="two-col"><div><div class="eyebrow">${safe(item.item_id)}</div><h2>${safe(itemTitle(item))}</h2><div class="detail-grid"><div><span class="muted small">Cena na Vinted</span><br><b>${money(item.live_list_price)}</b></div><div><span class="muted small">Ogłoszenie</span><br><b>${item.listing_url?`<a class="text-link" target="_blank" rel="noreferrer" href="${safe(item.listing_url)}">${safe(item.vinted_item_id)}</a>`:'—'}</b></div><div><span class="muted small">Stan na koncie</span><br><b>${safe(limits?.listing_state||'—')}</b></div><div><span class="muted small">Polubienia · wyświetlenia</span><br><b>${snapshot?`${safe(snapshot.favourites??'—')} · ${safe(snapshot.views??'—')}`:'—'}</b></div></div><p class="row-actions"><a class="button secondary" href="ledger.html?item=${encodeURIComponent(item.item_id)}">Wróć do DEN</a></p></div>${photo?`<img class="photo large" src="${safe(photo)}" alt="">`:''}</div>`;
+  $('limits').textContent=limits?`dziś ${limits.today_count}/${limits.today_limit} relistów${limits.last_relist_at?` · ostatni relist tego DEN ${dateTime(limits.last_relist_at)}`:''}`:'';
+}
+
+function steps(job){return(job.steps||[]).length?`<ul class="rl-steps">${job.steps.map(s=>`<li><span class="${s.ok?'ok':'bad'}">${s.ok?'✓':'✕'}</span> ${safe(STEP[s.step]||s.step)}${s.note?` <span class="muted small">· ${safe(s.note)}</span>`:''} <span class="muted small">· ${safe(dateTime(s.at))}</span></li>`).join('')}</ul>`:'';}
+
+function renderPanel(){
+  const job=current(),last=jobs[0];
+  clearTimeout(poll);
+  if(!item){$('panel').innerHTML='';return;}
+  if(!job){
+    const done=last?.state==='DONE'?`<p class="ok">Ostatni relist zakończony: nowe ogłoszenie <a class="text-link" target="_blank" rel="noreferrer" href="https://www.vinted.pl/items/${safe(last.new_vinted_item_id)}">${safe(last.new_vinted_item_id)}</a>.</p>`:last?.state==='PREVIEW_FAILED'?`<p class="bad">Poprzedni podgląd: ${safe(last.error||'niemożliwy')}</p>`:'';
+    $('panel').innerHTML=done+(limits?.eligible?`<p>HQ odczyta ogłoszenie z Vinted i pokaże, co dokładnie trafi do relistu. Podgląd niczego nie zmienia.</p><p class="row-actions"><button id="previewBtn">Przygotuj podgląd</button><span id="panelNote" class="muted small"></span></p>`:`<p class="notice">${safe(limits?.reason||'Relist niedostępny.')}</p>`);
+    $('previewBtn')&&($('previewBtn').onclick=requestPreview);return;
+  }
+  const head=`<div class="row-actions"><span class="status ${level(job.state)}">${safe(STATE[job.state]||job.state)}</span><span class="muted small">zlecenie z ${safe(dateTime(job.requested_at))}${job.mode&&job.confirmed_at?` · tryb: ${job.mode==='DRAFT'?'szkic':'publikacja od razu'}`:''}</span></div>`;
+  if(['PREVIEW_QUEUED','QUEUED','RUNNING'].includes(job.state)){
+    $('panel').innerHTML=head+`<p>${job.state==='PREVIEW_QUEUED'?'HQ czyta ogłoszenie z Vinted (zwykle do 2 minut).':'Relist trwa — HQ wykonuje kroki z odstępami, całość zajmuje kilka minut. Możesz zamknąć tę stronę.'}</p>${steps(job)}${job.state!=='RUNNING'?'<p class="row-actions"><button class="secondary" id="cancelBtn">Anuluj</button><span id="panelNote" class="muted small"></span></p>':''}`;
+    $('cancelBtn')&&($('cancelBtn').onclick=()=>cancel(job));
+    poll=setTimeout(refreshJobs,5000);return;
+  }
+  if(job.state==='PREVIEW_READY'){renderPreview(job,head);return;}
+  if(job.state==='DRAFT_READY'){
+    $('panel').innerHTML=head+`<p><b>Szkic jest na Vinted</b> (ID ${safe(job.draft_vinted_item_id)}). Stare ogłoszenie zostało usunięte, więc do publikacji przedmiot nie jest widoczny dla kupujących.</p><ol><li>Otwórz Vinted i znajdź szkic wśród swoich ogłoszeń.</li><li>Podmień zdjęcia (HQ wgrało obecne).</li><li>Opublikuj szkic.</li></ol><p class="muted small">Po publikacji HQ samo przeniesie DEN na nowe ogłoszenie przy najbliższym odczycie konta (za dnia do godziny, w nocy do 3 godzin) i dopisze zdarzenie w Ledgerze.</p>${job.error?`<p class="notice">${safe(job.error)}</p>`:''}${steps(job)}<details><summary class="muted small">Nie publikujesz tego szkicu?</summary><p class="muted small">Anulowanie tylko kończy czekanie HQ — nie usuwa szkicu i nie przywraca starego ogłoszenia. DEN trafi wtedy do Spraw jako usunięte ogłoszenie.</p><button class="secondary" id="cancelBtn">Anuluj czekanie</button></details><span id="panelNote" class="muted small"></span>`;
+    $('cancelBtn').onclick=()=>cancel(job,'Anulować czekanie na publikację szkicu?');return;
+  }
+  const canRetry=job.mode==='PUBLISH'&&job.backup&&!job.new_vinted_item_id&&!job.draft_vinted_item_id;
+  $('panel').innerHTML=head+`<p class="bad">${safe(job.error||'Relist nie zakończył się.')}</p>${steps(job)}<p class="row-actions">${canRetry?'<button id="retryBtn">Sprawdź i opublikuj</button>':''}${job.new_vinted_item_id?'':'<button class="secondary" id="cancelBtn">Zamknij zlecenie</button>'}<span id="panelNote" class="muted small"></span></p>${canRetry?'<p class="muted small">„Sprawdź i opublikuj” niczego nie usuwa: najpierw upewnia się, że stare ogłoszenie zniknęło i że nie ma już opublikowanej kopii, potem publikuje z kopii w HQ.</p>':''}`;
+  $('retryBtn')&&($('retryBtn').onclick=()=>retry(job));
+  $('cancelBtn')&&($('cancelBtn').onclick=()=>cancel(job,'Zamknąć zlecenie? HQ niczego nie zmieni na Vinted.'));
+}
+
+function renderPreview(job,head){
+  const p=job.preview||{},age=job.preview_at?Math.round((Date.now()-new Date(job.preview_at))/60000):0,stale=age>=60;
+  const lost=snapshot?`Usunięcie starego ogłoszenia skasuje jego polubienia (${safe(snapshot.favourites??0)}) i wyświetlenia (${safe(snapshot.views??0)}).`:'Usunięcie starego ogłoszenia skasuje jego polubienia i wyświetlenia.';
+  $('panel').innerHTML=head+`<h3>${safe(p.title||'')}</h3><p><b>${money(p.price)}</b>${p.measurement_width||p.measurement_length?` <span class="muted small">· wymiary: ${safe(p.measurement_width??'—')} × ${safe(p.measurement_length??'—')} cm</span>`:''}${p.brand?` <span class="muted small">· ${safe(p.brand)}</span>`:''}</p>
+  <div class="rl-photos">${(p.photo_urls||[]).map(u=>`<img src="${safe(u)}" alt="" loading="lazy">`).join('')}</div>
+  <details><summary class="muted small">Opis (${safe((p.description||'').length)} znaków)</summary><p class="rl-desc small">${safe(p.description||'')}</p></details>
+  <p class="notice small">${lost} ${stale?'<b>Podgląd ma ponad godzinę — przygotuj nowy.</b>':`Podgląd ważny jeszcze ${60-age} min.`}</p>
+  <div class="rl-choice" data-mode="DRAFT"><label><input type="radio" name="mode" value="DRAFT"><b>Do szkicu (domyślnie)</b></label><p class="muted small">HQ tworzy szkic z tymi samymi danymi i obecnymi zdjęciami, dopiero potem usuwa stare ogłoszenie. Ty podmieniasz zdjęcia i publikujesz w Vinted.</p></div>
+  <div class="rl-choice" data-mode="PUBLISH"><label><input type="radio" name="mode" value="PUBLISH"><b>Opublikuj od razu</b></label><p class="muted small">HQ usuwa stare ogłoszenie, czeka, aż zniknie, i publikuje nowe.</p>
+    <div class="rl-sub" id="photoChoice"><div class="rl-choice" data-photos="NEW"><label><input type="radio" name="photos" value="NEW"><b>Nowe zdjęcia z telefonu (zalecane)</b></label><p class="muted small">Od 1 do 20 zdjęć, w kolejności jak na Vinted. <input type="file" id="files" accept="image/*" multiple></p><p class="muted small" id="fileNote"></p></div>
+    <div class="rl-choice" data-photos="CURRENT"><label><input type="radio" name="photos" value="CURRENT"><b>Obecne zdjęcia</b></label><p class="muted small">Ryzyko: Vinted może uznać nowe ogłoszenie za duplikat i je usunąć; powtórki grożą ograniczeniem wystawiania.</p></div></div></div>
+  <p class="row-actions"><button id="confirmBtn" ${stale?'disabled':''}></button><button class="secondary" id="cancelBtn">Anuluj</button><button class="secondary" id="refreshBtn">Nowy podgląd</button><span id="panelNote" class="muted small"></span></p>`;
+  const sync=()=>{document.querySelectorAll('input[name=mode]').forEach(r=>r.checked=r.value===choice.mode);document.querySelectorAll('input[name=photos]').forEach(r=>r.checked=r.value===choice.photos);document.querySelectorAll('.rl-choice[data-mode]').forEach(el=>el.classList.toggle('selected',el.dataset.mode===choice.mode));document.querySelectorAll('.rl-choice[data-photos]').forEach(el=>el.classList.toggle('selected',el.dataset.photos===choice.photos));$('photoChoice').hidden=choice.mode!=='PUBLISH';$('confirmBtn').textContent=choice.mode==='DRAFT'?'Relist do szkicu':'Relistuj i opublikuj';$('fileNote').textContent=files.length?`Wybrano ${files.length} zdjęć.`:'';};
+  document.querySelectorAll('input[name=mode]').forEach(r=>r.onchange=()=>{choice.mode=r.value;sync();});
+  document.querySelectorAll('input[name=photos]').forEach(r=>r.onchange=()=>{choice.photos=r.value;sync();});
+  $('files').onchange=e=>{files=[...e.target.files].slice(0,20);choice.photos='NEW';sync();};
+  sync();
+  $('confirmBtn').onclick=()=>confirmRelist(job);
+  $('cancelBtn').onclick=()=>cancel(job);
+  $('refreshBtn').onclick=async()=>{await cancel(job,null);await requestPreview();};
+}
+
+async function toJpeg(file){
+  const bmp=await createImageBitmap(file,{imageOrientation:'from-image'});
+  const scale=Math.min(1,2048/Math.max(bmp.width,bmp.height)),c=document.createElement('canvas');
+  c.width=Math.round(bmp.width*scale);c.height=Math.round(bmp.height*scale);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  return new Promise((ok,fail)=>c.toBlob(b=>b?ok(b):fail(new Error('kodowanie JPEG')),'image/jpeg',0.9));
+}
+
+async function confirmRelist(job){
+  const btn=$('confirmBtn');
+  if(choice.mode==='PUBLISH'&&choice.photos==='NEW'&&!files.length){say('Dodaj nowe zdjęcia albo wybierz obecne.','bad small');return;}
+  const text=choice.mode==='DRAFT'
+    ?`${item.item_id}: HQ utworzy szkic na Vinted, a potem usunie stare ogłoszenie ${job.old_vinted_item_id}. Do Twojej publikacji przedmiot nie będzie widoczny dla kupujących. Kontynuować?`
+    :`${item.item_id}: HQ usunie stare ogłoszenie ${job.old_vinted_item_id} i opublikuje nowe (${choice.photos==='NEW'?files.length+' nowych zdjęć':'obecne zdjęcia'}). Usunięcia nie da się cofnąć. Kontynuować?`;
+  if(!confirm(text))return;
+  btn.disabled=true;
+  try{
+    const paths=[];
+    if(choice.mode==='PUBLISH'&&choice.photos==='NEW'){
+      for(let i=0;i<files.length;i++){
+        say(`Przygotowuję zdjęcie ${i+1}/${files.length}…`);
+        let blob;try{blob=await toJpeg(files[i]);}catch{throw new Error(`Nie udało się odczytać zdjęcia ${i+1} (${files[i].name}). Spróbuj JPG lub PNG.`);}
+        const path=`${job.id}/${Date.now()}-${String(i).padStart(2,'0')}.jpg`;
+        const{error}=await sb.storage.from('hq-relist-photos').upload(path,blob,{contentType:'image/jpeg',upsert:false});
+        if(error)throw error;paths.push(path);
+      }
+    }
+    say('Zapisuję zlecenie…');
+    const{error}=await sb.rpc('confirm_hq_relist',{p_job_id:job.id,p_mode:choice.mode,p_photo_source:choice.mode==='DRAFT'?'CURRENT':choice.photos,p_photo_paths:paths});
+    if(error)throw error;
+    await wake();await refreshJobs();
+  }catch(error){btn.disabled=false;say(`Nie zlecono: ${error.message||error}`,'bad small');}
+}
+
+async function requestPreview(){
+  const btn=$('previewBtn');if(btn)btn.disabled=true;say('Zlecam podgląd…');
+  const{error}=await sb.rpc('request_hq_relist_preview',{p_item_id:itemId});
+  if(error){if(btn)btn.disabled=false;say(error.message,'bad small');return;}
+  await wake();await refreshJobs();
+}
+
+async function cancel(job,question='Anulować to zlecenie?'){
+  if(question&&!confirm(question))return;
+  const{error}=await sb.rpc('cancel_hq_relist',{p_job_id:job.id});
+  if(error){say(error.message,'bad small');return;}
+  await load();
+}
+
+async function retry(job){
+  if(!confirm('HQ sprawdzi, że stare ogłoszenie zniknęło i że nie ma opublikowanej kopii, a potem opublikuje z kopii w HQ. Kontynuować?'))return;
+  const{error}=await sb.rpc('retry_hq_relist_publish',{p_job_id:job.id});
+  if(error){say(error.message,'bad small');return;}
+  await wake();await refreshJobs();
+}
+
+async function refreshJobs(){
+  const{data}=await sb.from('hq_vinted_relist_jobs').select('*').eq('item_id',itemId).order('requested_at',{ascending:false}).limit(10);
+  const before=jobs[0]?.state;jobs=data||[];
+  if(['DONE','DRAFT_READY','CANCELLED'].includes(jobs[0]?.state)&&before!==jobs[0]?.state)return load();
+  renderPanel();renderHistory();
+}
+
+function renderHistory(){
+  $('history').innerHTML=jobs.length?jobs.map(j=>`<article class="card"><div class="row-actions"><span class="status ${level(j.state)}">${safe(STATE[j.state]||j.state)}</span><span class="muted small">${safe(dateTime(j.requested_at))}${j.confirmed_at?` · ${j.mode==='DRAFT'?'szkic':'publikacja od razu'}`:''} · ${safe(j.old_vinted_item_id)}${j.new_vinted_item_id?` → ${safe(j.new_vinted_item_id)}`:j.draft_vinted_item_id?` → szkic ${safe(j.draft_vinted_item_id)}`:''}</span></div>${j.error&&j!==current()?`<p class="muted small">${safe(j.error)}</p>`:''}</article>`).join(''):'<p class="empty">Ten DEN nie był jeszcze relistowany z HQ.</p>';
+}
+
+function render(){renderItem();renderPanel();renderHistory();}
+
+if(await shell('relist.html')){$('app').hidden=false;try{await load();}catch(error){$('panel').innerHTML=`<p class="notice">Nie udało się wczytać: ${safe(error.message||error)}</p>`;}}
+</script></html>

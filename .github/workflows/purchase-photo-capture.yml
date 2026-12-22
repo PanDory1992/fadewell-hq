@@ -2,7 +2,8 @@ name: Capture Vinted Purchase Photos
 
 on:
   schedule:
-    - cron: '17 */4 * * *'
+    # Hourly trigger; the slot job lets through Warsaw 1, 4, 7, 12, 17, 22.
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       probe_transaction_id:
@@ -21,13 +22,32 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # One writer of the Gateway account session across all workflows.
-  group: vinted-gateway-session
-  cancel-in-progress: false
-
 jobs:
+  slot:
+    # Scheduled runs go only in these Warsaw hours (summer and winter time):
+    # at night (01:00-09:00) together with the account read slots 01/04/07.
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.slot.outputs.run }}
+    steps:
+      - id: slot
+        env:
+          SLOTS: '1 4 7 12 17 22'
+        run: |
+          hour=$(TZ=Europe/Warsaw date +%-H)
+          if [ "${{ github.event_name }}" != "schedule" ] || [[ " $SLOTS " == *" $hour "* ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "Warsaw hour $hour is not a slot; skipped without contacting Vinted."
+          fi
   capture:
+    needs: slot
+    if: ${{ needs.slot.outputs.run == 'true' }}
+    # One writer of the Gateway account session across all workflows (job
+    # level, so the slot check above never waits in or displaces the queue).
+    concurrency:
+      group: vinted-gateway-session
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -27,7 +27,7 @@ FADEWELL HQ is the operating system for the denim business:
 - **HQ / Supabase is canonical** for DEN items, bookkeeping, purchases, listings, sales, Vinted observations, DNA, pricing, finance, sourcing and operational queues.
 - The live application is [hq.fadewell.eu](https://hq.fadewell.eu).
 - Google Sheets are no longer a source or write target for DEN operations. They may be used only for REC items or historical reference when explicitly relevant.
-- Vinted is an observed external marketplace. HQ may collect its public listing state, but must never silently modify a Vinted listing.
+- Vinted is an observed external marketplace. HQ may collect its public listing state, but must never silently modify a Vinted listing. The single exception (owner decision 22.12.2026) is the one-click relist (`relist.html`, `cloud/vinted_relist.py`): only on the owner's confirmation after a preview, one listing at a time, with limits (30 days per DEN, 3 per day), and with the Gateway guard opening exactly one write per step. Every other write, automation and checkout stays blocked.
 
 If an older document says that Google Sheets are canonical or that HQ is only a prototype, it is historical context. The newest direct user decision and the current `docs/core/CURRENT_STATE.md` win.
 
