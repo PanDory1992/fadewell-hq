@@ -63,6 +63,18 @@ jobs:
       - name: Keep watchdog failure visible without notification spam
         if: ${{ inputs.mode != 'manual' && steps.collect.outcome == 'failure' }}
         run: echo "::warning title=Vinted collector stale::Vinted collection failed after retries. HQ freshness remains the operational alert."
+      - name: Vinted orders, bookings, wallet (hourly; primary source of sales and purchases)
+        if: ${{ always() && vars.VINTED_TRANSPORT != 'legacy' && inputs.mode != 'degraded' }}
+        continue-on-error: true
+        working-directory: cloud
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
+          HQ_ORDER_MODE: hourly
+          # HQ_ORDER_BOOKINGS=false keeps reading and checking but stops automatic booking.
+          HQ_ORDER_BOOKINGS: ${{ vars.HQ_ORDER_BOOKINGS || 'true' }}
+        run: python vinted_order_reconcile.py
       - name: Drain Vinted Center calls left by a cancelled worker run (no Vinted request when empty)
         if: ${{ always() && vars.VINTED_TRANSPORT != 'legacy' }}
         continue-on-error: true
