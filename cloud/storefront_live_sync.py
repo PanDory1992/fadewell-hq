@@ -3,7 +3,6 @@ import os
 import time
 from datetime import datetime, timezone
 
-import cloudscraper
 import requests
 
 from storefront_sync import (

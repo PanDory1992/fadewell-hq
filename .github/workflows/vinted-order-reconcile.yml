@@ -34,7 +34,7 @@ jobs:
           fi
   reconcile:
     needs: slot
-    if: ${{ vars.VINTED_TRANSPORT != 'legacy' && needs.slot.outputs.run == 'true' }}
+    if: ${{ needs.slot.outputs.run == 'true' }}
     # One writer of the Gateway account session across all workflows (job
     # level, so the slot check above never waits in or displaces the queue).
     concurrency:

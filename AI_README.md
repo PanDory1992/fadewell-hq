@@ -231,7 +231,7 @@ Run the relevant tests and checks. The standard HQ suite commonly includes:
 node web/item-title.test.mjs
 node web/pricing.test.mjs
 node web/sourcing.test.mjs
-python -m unittest cloud.test_vinted_snapshot_sync cloud.test_backfill_vinted_titles
+python -m unittest cloud.test_vinted_snapshot_sync cloud.test_purchase_photo_capture
 file-scoped whitespace/diff validation through an approved tool
 ```
 

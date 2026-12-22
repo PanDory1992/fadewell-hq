@@ -1,9 +1,10 @@
 name: Capture Vinted Purchase Photos
 
+# Dispatched by hq-gmail-ingest when a Gmail purchase receipt queues a job,
+# and by pg_cron (wake_hq_purchase_photos_if_pending, through
+# hq-github-scheduler) when a job is still pending. Without pending jobs it
+# does not contact Vinted.
 on:
-  schedule:
-    # Hourly trigger; the slot job lets through Warsaw 1, 4, 7, 12, 17, 22.
-    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       probe_transaction_id:
@@ -15,7 +16,7 @@ on:
         required: false
         type: string
       verify_refresh:
-        description: 'Force one refresh-token test while checking the buyer session'
+        description: 'Force one token refresh of the shared Gateway session'
         required: false
         type: boolean
 
@@ -23,28 +24,8 @@ permissions:
   contents: read
 
 jobs:
-  slot:
-    # Scheduled runs go only in these Warsaw hours (summer and winter time):
-    # at night (01:00-09:00) together with the account read slots 01/04/07.
-    runs-on: ubuntu-latest
-    outputs:
-      run: ${{ steps.slot.outputs.run }}
-    steps:
-      - id: slot
-        env:
-          SLOTS: '1 4 7 12 17 22'
-        run: |
-          hour=$(TZ=Europe/Warsaw date +%-H)
-          if [ "${{ github.event_name }}" != "schedule" ] || [[ " $SLOTS " == *" $hour "* ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"; echo "Warsaw hour $hour is not a slot; skipped without contacting Vinted."
-          fi
   capture:
-    needs: slot
-    if: ${{ needs.slot.outputs.run == 'true' }}
-    # One writer of the Gateway account session across all workflows (job
-    # level, so the slot check above never waits in or displaces the queue).
+    # One writer of the Gateway account session across all workflows.
     concurrency:
       group: vinted-gateway-session
       cancel-in-progress: false
@@ -55,29 +36,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - uses: actions/cache/restore@v4
-        with:
-          path: .vinted-session.enc
-          key: vinted-buyer-session-${{ github.run_id }}
-          restore-keys: vinted-buyer-session-
-      - run: pip install --disable-pip-version-check cloudscraper requests cryptography -r cloud/gateway_v2_test_deps/requirements-upstream.txt
+      - run: pip install --disable-pip-version-check requests -r cloud/gateway_v2_test_deps/requirements-upstream.txt
       - name: Capture queued Gmail purchases
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          VINTED_BUYER_COOKIE: ${{ secrets.VINTED_BUYER_COOKIE }}
-          # Gateway v2: shared account session; repository variable VINTED_TRANSPORT=legacy rolls back.
-          VINTED_TRANSPORT: ${{ vars.VINTED_TRANSPORT || 'gateway' }}
           VINTED_GATEWAY_SESSION_SEED: ${{ secrets.VINTED_GATEWAY_SESSION_SEED }}
           VINTED_USER_ID: '271911480'
-          VINTED_SESSION_STATE_FILE: .vinted-session.enc
-          VINTED_REFRESH_ONLY: ${{ github.event_name == 'schedule' }}
           VINTED_FORCE_REFRESH: ${{ inputs.verify_refresh }}
           VINTED_PROBE_TRANSACTION_ID: ${{ inputs.probe_transaction_id }}
           VINTED_REPLAY_RECEIPT_ID: ${{ inputs.replay_receipt_id }}
         run: python cloud/purchase_photo_capture.py
-      - uses: actions/cache/save@v4
-        if: ${{ always() && hashFiles('.vinted-session.enc') != '' }}
-        with:
-          path: .vinted-session.enc
-          key: vinted-buyer-session-${{ github.run_id }}

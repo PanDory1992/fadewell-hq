@@ -1,92 +1,23 @@
-import base64
 import io
 import os
-import json
-import tempfile
-import time
 import unittest
 from contextlib import redirect_stderr
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import requests
 
-from purchase_photo_capture import Vinted, access_token_expires_soon, first_product_photos, load_session_cookie, main, matching_order, preloaded_orders, save_session_cookie, unique_bundle_mapping
+from purchase_photo_capture import first_product_photos, main, matching_order, preloaded_orders, unique_bundle_mapping
 
 
 class CaptureTest(unittest.TestCase):
-    def test_refresh_rotates_both_tokens_from_current_web_endpoint(self):
-        session = requests.Session()
-        home = MagicMock()
-        home.text = '<meta name="csrf-token" content="csrf-probe">falka.falka35'
-        renewed = MagicMock()
-        renewed.cookies = requests.cookies.RequestsCookieJar()
-        renewed.cookies.set('access_token_web', 'new-access', domain='www.vinted.pl')
-        renewed.cookies.set('refresh_token_web', 'new-refresh', domain='www.vinted.pl')
-        session.get = MagicMock(return_value=home)
-        session.post = MagicMock(return_value=renewed)
-        with patch('purchase_photo_capture.cloudscraper.create_scraper', return_value=session):
-            buyer = Vinted('access_token_web=old-access; refresh_token_web=old-refresh', force_refresh=True)
-        self.assertEqual(session.post.call_args.args[0], 'https://www.vinted.pl/web/api/auth/refresh')
-        self.assertNotIn('json', session.post.call_args.kwargs)
-        self.assertEqual(session.post.call_args.kwargs['headers']['X-CSRF-Token'], 'csrf-probe')
-        self.assertIn('access_token_web=new-access', buyer.cookie_header())
-        self.assertIn('refresh_token_web=new-refresh', buyer.cookie_header())
-        self.assertNotIn('old-refresh', buyer.cookie_header())
-
-    def test_rejected_refresh_does_not_discard_still_signed_in_session(self):
-        session = requests.Session()
-        home = MagicMock()
-        home.text = 'falka.falka35'
-        response = MagicMock()
-        response.status_code = 401
-        response.raise_for_status.side_effect = requests.HTTPError('401', response=response)
-        session.get = MagicMock(return_value=home)
-        session.post = MagicMock(return_value=response)
-        with patch('purchase_photo_capture.cloudscraper.create_scraper', return_value=session):
-            buyer = Vinted('access_token_web=current; refresh_token_web=old', force_refresh=True)
-        self.assertIn('access_token_web=current', buyer.cookie_header())
-
-    def test_encrypted_session_roundtrip_and_tamper_rejection(self):
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / 'session.enc'
-            with patch('purchase_photo_capture.COOKIE', 'bootstrap-secret-with-high-entropy-123456789'), \
-                 patch('purchase_photo_capture.SESSION_FILE', str(target)):
-                save_session_cookie('access_token_web=private; refresh_token_web=renewed')
-                self.assertNotIn(b'private', target.read_bytes())
-                self.assertEqual(load_session_cookie(), 'access_token_web=private; refresh_token_web=renewed')
-                damaged = bytearray(target.read_bytes())
-                damaged[-4] ^= 1
-                target.write_bytes(damaged)
-                self.assertEqual(load_session_cookie(), 'bootstrap-secret-with-high-entropy-123456789')
-                with patch('purchase_photo_capture.COOKIE', 'new-authorized-bootstrap-secret'):
-                    save_session_cookie('access_token_web=new; refresh_token_web=rotated')
-                    self.assertEqual(load_session_cookie(), 'access_token_web=new; refresh_token_web=rotated')
-
-    def test_access_expiry_triggers_refresh_before_cookie_expiry(self):
-        payload = base64.urlsafe_b64encode(json.dumps({'exp': int(time.time()) + 3600}).encode()).decode().rstrip('=')
-        self.assertTrue(access_token_expires_soon(f'x.{payload}.x'))
-
-    def test_buyer_anon_cookie_uses_scoped_domain_when_home_sets_another(self):
-        session = requests.Session()
-        session.cookies.set('anon_id', 'home', domain='www.vinted.pl')
-        response = MagicMock()
-        response.text = 'falka.falka35'
-        session.get = MagicMock(return_value=response)
-        with patch('purchase_photo_capture.COOKIE', 'access_token_web=test; anon_id=buyer'), \
-             patch('purchase_photo_capture.cloudscraper.create_scraper', return_value=session):
-            buyer = Vinted()
-        self.assertEqual(buyer.api_headers['X-Anon-Id'], 'buyer')
-
     def test_empty_queue_does_not_need_vinted_session(self):
         class EmptyHq:
             def table(self, *_args, **_kwargs):
                 return []
         with patch('purchase_photo_capture.HQ_URL', 'https://example.supabase.co'), \
              patch('purchase_photo_capture.HQ_KEY', 'test'), \
-             patch('purchase_photo_capture.COOKIE', ''), \
              patch('purchase_photo_capture.Hq', return_value=EmptyHq()), \
-             patch('purchase_photo_capture.Vinted') as vinted:
+             patch('purchase_photo_capture.buyer_session') as vinted:
             main()
             vinted.assert_not_called()
 
@@ -102,10 +33,8 @@ class CaptureTest(unittest.TestCase):
                 with patch.dict(os.environ, {}, clear=True), \
                      patch('purchase_photo_capture.HQ_URL', 'https://example.supabase.co'), \
                      patch('purchase_photo_capture.HQ_KEY', 'test'), \
-                     patch('purchase_photo_capture.COOKIE', 'test'), \
                      patch('purchase_photo_capture.Hq', return_value=hq), \
-                     patch('purchase_photo_capture.Vinted') as vinted, \
-                     patch('purchase_photo_capture.save_session_cookie'), \
+                     patch('purchase_photo_capture.buyer_session') as vinted, \
                      patch('purchase_photo_capture.update_job') as update, \
                      redirect_stderr(captured):
                     if phase == "buyer session check":

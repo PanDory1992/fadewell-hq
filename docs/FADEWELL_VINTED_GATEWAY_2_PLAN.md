@@ -275,3 +275,10 @@ Nie uznajemy sukcesu na podstawie samego HTTP 200 lub zielonego workflow. Wdroż
 - **Cztery zapisy tylko po odczytaniu i „tak” Miki** (słowa potwierdzenia zapisane przy zleceniu): edycja ogłoszenia wystawionego DEN (cena, tytuł, opis, wymiary), odpowiedź w istniejącej rozmowie, przyjęcie/odrzucenie oferty kupującego, kontroferta. Blokada sieciowa otwiera tylko jeden adres zapisu dla tego jednego zlecenia; zapis wysyłany raz, niepewny wynik bez ponawiania. Zlecenia z ekranu HQ dalej tylko czytają. Bez progu marży — cena to decyzja Miki.
 - Relisty bez limitów 30 dni i 3 dziennie (decyzja Miki); zostaje jeden relist w toku naraz.
 
+## 24. Porządki: jeden harmonogram, stare ścieżki usunięte – 22.12.2026
+
+- **Powód:** zewnętrzny strażnik (Google Apps Script co 5 minut) nie znał nocnych okien i 22.12 dorzucił odczyty konta o 5:19, 6:34 i 8:19. Dwa mechanizmy planowania, które o sobie nie wiedziały.
+- **Jeden zegar – pg_cron:** odczyt konta o :07, ponowny odczyt o :32 tylko gdy ten z :07 nie dotarł, Storefront o :37, zaległe zdjęcia zakupów o :47; w nocy wszystko tylko o 1, 4 i 7. Szczegóły: `COLLECTOR_RELIABILITY.md`.
+- **Usunięte:** strażnik zewnętrzny (endpoint odpowiada „retired”; wyzwalacz Apps Script do usunięcia przez Miki), tryby `watchdog` i `degraded`, stara droga cloudscraper z przełącznikiem `VINTED_TRANSPORT=legacy`, przełącznik `HQ_VG2_ACCOUNT_READ`, stare cookie kupującego i zaszyfrowany plik sesji w zdjęciach zakupów, cogodzinne „podtrzymywanie” tej sesji, jednorazowy skrypt tytułów historycznych, narzędzie porównawcze z migracji, nieużywany endpoint testowy `hq-vinted-gateway-v2`, zadanie gałęzi testowej w workflow.
+- Kolektor przez Supabase Edge był wyłączony już 21.12 (odpowiada 410).
+

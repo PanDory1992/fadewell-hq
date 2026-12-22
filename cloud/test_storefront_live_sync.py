@@ -28,7 +28,7 @@ class StorefrontLiveSyncTests(unittest.TestCase):
             'reconcile_storefront_dna': 0, 'reconcile_storefront_sales': 0,
         }
         with ExitStack() as stack:
-            stack.enter_context(patch('storefront_live_sync.cloudscraper.create_scraper'))
+            stack.enter_context(patch('storefront_live_sync.vinted_session'))
             stack.enter_context(patch('storefront_live_sync.time.sleep'))
             for name, result in external_results.items():
                 stack.enter_context(patch(f'storefront_live_sync.{name}', return_value=result))
