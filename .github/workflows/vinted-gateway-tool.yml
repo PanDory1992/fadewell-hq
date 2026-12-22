@@ -1,7 +1,8 @@
 name: Vinted Gateway Tools
 
-# Started by the owner-only Edge function hq-vinted-tools. Drains the queue
-# hq_vinted_gateway_calls with the pinned figurophobia/vinted-mcp tools.
+# Started by the owner-only Edge function hq-vinted-tools. Drains the owner's
+# relist jobs (hq_vinted_relist_jobs) and the queue hq_vinted_gateway_calls
+# with the pinned figurophobia/vinted-mcp tools.
 on:
   workflow_dispatch:
 
@@ -16,14 +17,14 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: pip install --disable-pip-version-check requests -r cloud/gateway_v2_test_deps/requirements-upstream.txt
-      - name: Run queued Vinted Center calls (results stay in HQ, never in logs)
+      - name: Run the owner's relist jobs and queued Vinted Center calls (results stay in HQ, never in logs)
         working-directory: cloud
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
