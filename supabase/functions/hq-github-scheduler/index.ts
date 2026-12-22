@@ -9,6 +9,8 @@ const workflows = new Map<string, Record<string, string> | null>([
   ['storefront-sync.yml', null],
   ['gmail-sync-watchdog.yml', null],
   ['vinted-cloud-sync.yml', { mode: 'scheduled' }],
+  // Vinted Center worker: woken by queue_hq_vinted_chat_call / pending relists.
+  ['vinted-gateway-tool.yml', null],
 ]);
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {

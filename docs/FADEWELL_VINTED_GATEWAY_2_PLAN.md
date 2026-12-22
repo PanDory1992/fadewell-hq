@@ -268,3 +268,10 @@ Nie uznajemy sukcesu na podstawie samego HTTP 200 lub zielonego workflow. Wdroż
   - Regulamin Vinted (wersja od 8.10.2026, według wersji brytyjskiej) zabrania wielokrotnego i hurtowego usuwania i ponownego wystawiania tego samego przedmiotu oraz narzędzi zewnętrznych bez zgody Vinted; Miki zaakceptował to ryzyko dla pojedynczych relistów z limitami.
 - **Mniej zapytań do Vinted:** odczyt konta co godzinę, w nocy (1:00–9:00) tylko o 1, 4 i 7; Storefront co godzinę (o :37) zamiast co 15 minut, w nocy w tych samych godzinach; zdjęcia zakupów o 1, 4, 7, 12, 17 i 22; nocne pełne uzgodnienie zamówień o 4:41. Ścieżka Vinted uchodzi za sprawną przez 4 godziny od udanego odczytu zamówień, więc Gmail nie przejmuje nocą.
 
+## 23. Sterowanie Vinted z czatu Claude – 22.12.2026
+
+- Miki dyktuje w dowolnym czacie z Claude (np. z telefonu w aucie). Claude kolejkuje zlecenia funkcją `queue_hq_vinted_chat_call` w bazie HQ; baza od razu budzi wykonawcę w chmurze (zapasowo co 2 minuty). Komputer Miki nie musi być włączony.
+- **Odczyty bez potwierdzania:** wyszukiwanie w katalogu, skrzynka i rozmowy, stan ofert, ogłoszenia, portfel.
+- **Cztery zapisy tylko po odczytaniu i „tak” Miki** (słowa potwierdzenia zapisane przy zleceniu): edycja ogłoszenia wystawionego DEN (cena, tytuł, opis, wymiary), odpowiedź w istniejącej rozmowie, przyjęcie/odrzucenie oferty kupującego, kontroferta. Blokada sieciowa otwiera tylko jeden adres zapisu dla tego jednego zlecenia; zapis wysyłany raz, niepewny wynik bez ponawiania. Zlecenia z ekranu HQ dalej tylko czytają. Bez progu marży — cena to decyzja Miki.
+- Relisty bez limitów 30 dni i 3 dziennie (decyzja Miki); zostaje jeden relist w toku naraz.
+

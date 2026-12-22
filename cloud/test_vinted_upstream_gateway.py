@@ -395,6 +395,31 @@ class ToolsTest(Base):
         self.assertEqual([d[1] for d in done], ['FAILED'])
         self.assertEqual(len(fake.calls), 1)
 
+    def test_confirmed_chat_writes_open_one_endpoint(self):
+        ok = {'requested_via': 'CHAT', 'approved_at': '2026-12-22T10:00:00Z', 'approval': {'confirmed_words': 'tak'}}
+        calls = [{'id': '1', 'capability': 'send_message', 'arguments': {'conversation_id': '123', 'text': 'OK'}, **ok},
+                 {'id': '2', 'capability': 'send_message', 'arguments': {'conversation_id': '123', 'text': 'OK'}},
+                 {'id': '3', 'capability': 'counter_offer', 'arguments': {'transaction_id': 10, 'price': 150}, **ok},
+                 {'id': '4', 'capability': 'edit_item', 'arguments': {'item': '5', 'catalog_id': 1}, **ok},
+                 {'id': '5', 'capability': 'send_message', 'arguments': {'conversation_id': '123', 'text': 'OK'},
+                  'requested_via': 'CHAT', 'approved_at': '2026-12-22T10:00:00Z', 'approval': {}}]
+        code, done, fake = self.run_queue(calls, reply(200, {'reply': {'id': 1}}), reply(200, {'offer': {'id': 2}}))
+        self.assertEqual(code, 0)
+        self.assertEqual([(d[0], d[1]) for d in done], [('1', 'DONE'), ('2', 'BLOCKED'), ('3', 'DONE'), ('4', 'FAILED'), ('5', 'BLOCKED')])
+        self.assertEqual([c[1] for c in fake.calls], ['https://api.vinted.pl/messaging/main/conversations/123/replies',
+                                                      'https://www.vinted.pl/api/v2/transactions/10/offers'])
+        self.assertIn('tylko cena', done[3][4])
+
+    def test_chat_write_endpoints(self):
+        import vinted_gateway_tools as tools
+        self.assertEqual(tools.chat_write_endpoint('edit_item', {'item': '5', 'price': 159}), ('PUT', '/api/v2/item_upload/items/5'))
+        self.assertEqual(tools.chat_write_endpoint('respond_offer', {'transaction_id': 1, 'offer_request_id': 2, 'accept': False}),
+                         ('PUT', '/api/v2/transactions/1/offer_requests/2/reject'))
+        for cap, args in (('edit_item', {'item': '5', 'photo_urls': ['x']}), ('send_message', {'item': '5', 'text': 'x'}),
+                          ('delete_item', {'item': '5'}), ('respond_offer', {'transaction_id': 1, 'offer_request_id': 2, 'accept': 'yes'})):
+            with self.assertRaises(ValueError):
+                tools.chat_write_endpoint(cap, args)
+
     def test_lookup_posts_allowed_other_posts_refused(self):
         g = gw.build(seed(), None)
         g.guard.check('POST', 'https://www.vinted.pl/api/v2/offers/request_options')
