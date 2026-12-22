@@ -20,6 +20,9 @@ import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+import json
+from pathlib import Path
+
 import requests
 
 from vinted_gateway_tools import ESCROW_ORDERS
@@ -28,6 +31,15 @@ LOOKBACK_DAYS = int(os.environ.get('HQ_ORDER_LOOKBACK_DAYS') or '75')
 MAX_PAGES = 8
 MAX_RESOLVE_PER_RUN = int(os.environ.get('HQ_ORDER_RESOLVE_MAX') or '25')
 MAX_RESOLVE_ATTEMPTS = 3
+SCOPE_FILE = Path(__file__).resolve().parent.parent / 'operational_scope.json'
+
+
+def excluded_listing_ids() -> set:
+    """Listings the owner excluded from DEN (shared with collector and storefront)."""
+    try:
+        return {str(i) for i in json.loads(SCOPE_FILE.read_text(encoding='utf-8')).get('excluded_live_vinted_ids') or []}
+    except (OSError, ValueError):
+        return set()
 
 
 class Hq:
@@ -119,6 +131,10 @@ def main() -> int:
         if items:
             obs['item_ids'] = items
             resolved += 1
+    excluded = excluded_listing_ids()
+    for obs in observations:
+        items = obs.get('item_ids') or (known.get(obs['transaction_id']) or {}).get('item_ids') or []
+        obs['out_of_scope'] = bool(items) and all(str(i) in excluded for i in items)
     stored = hq.rpc('record_hq_vinted_order_observations', {'p': observations})
     verdicts = hq.verdicts()
     print(f'Vinted orders: {sum(o["kind"] == "sold" for o in observations)} sales, '

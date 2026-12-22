@@ -55,6 +55,11 @@ class OrderReconcileTests(unittest.TestCase):
             gateway = SimpleNamespace(client=SimpleNamespace(get=lambda *a, p=payload: p))
             self.assertEqual(rec.resolve_items(gateway, "25260425347"), expected)
 
+    def test_owner_scope_exclusions_are_read(self):
+        excluded = rec.excluded_listing_ids()
+        self.assertIn("8578229244", excluded)
+        self.assertIn("7849353377", excluded)
+
 
 if __name__ == "__main__":
     unittest.main()
