@@ -250,3 +250,10 @@ Nie uznajemy sukcesu na podstawie samego HTTP 200 lub zielonego workflow. Wdroż
 - Każda zmiana niejednoznaczna (np. wypłata i zakup w tej samej godzinie, wzrost salda bez sprzedaży) → `UNEXPLAINED` → Sprawy (`WALLET_UNEXPLAINED`), zamykane z notatką. Dziennik to informacja o gotówce: nigdy nie zmienia Ledgera.
 - Test na danych próbnych (wycofany, bez śladu w bazie): wszystkie 5 scenariuszy rozpoznane poprawnie. Vinted Center pokazuje saldo, zgodność „w drodze” z otwartymi sprzedażami, wypłaty na konto w bieżącym miesiącu i ostatnie wpisy dziennika.
 - Naprawiony błąd Vinted Center: kafle „Ostatni pełny odczyt garderoby” i „Przebiegi kolektora” nie wypełniały się (przedwczesne `return`).
+
+## 21. Zakładka „Sprawy i system” – 22.12.2026
+
+- Vinted Center, System i Sprawy połączone w jedną zakładkę `operations.html` („Sprawy i system”). Stare adresy `system.html` i `vinted-center.html` przekierowują do odpowiednich sekcji.
+- **Od razu widoczne:** ostrzeżenie, gdy sesja Vinted wymaga ponownego logowania (z przyciskiem); pasek „Stan na teraz” (kolektor, relisty, kolejka transakcji, resolver, sesja Vinted, portfel, Gmail jako rezerwa, źródło transakcji); kolejka decyzji z grupami spraw rozwiniętymi tylko wtedy, gdy coś w nich czeka.
+- **Rozwijane sekcje:** portfel z dziennikiem, sesja i przebiegi kolektora, poczta (rezerwa) z trybem pracy, Vinted Center (60 funkcji; lista budowana dopiero po rozwinięciu), diagnostyka i granice systemu (stan konta Vinted, integralność DEN, celowe wyłączenia), ostatnia aktywność.
+- Zaktualizowane nieaktualne treści: opis kolektora (co godzinę z konta, bez wzmianek o wycofanej ścieżce Edge), Gmail opisany jako rezerwa, granice systemu według reguł z 22.12, „Dziś” liczy także rozbieżności z Vinted i ma progi kolektora zgodne z odczytem co godzinę (70/150 min). Naprawione: kafel „Resolver listingów” zawsze świecił na ostrzegawczo.

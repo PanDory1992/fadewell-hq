@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
-const system=readFileSync(new URL('./system.html',import.meta.url),'utf8');
+// The System tab is part of operations.html ("Sprawy i system"); system.html only redirects there.
+const system=readFileSync(new URL('./operations.html',import.meta.url),'utf8');
+const systemRedirect=readFileSync(new URL('./system.html',import.meta.url),'utf8');
+const vintedCenterRedirect=readFileSync(new URL('./vinted-center.html',import.meta.url),'utf8');
+assert.match(systemRedirect,/operations\.html#system/);
+assert.match(vintedCenterRedirect,/operations\.html#vinted-center/);
 const operations=readFileSync(new URL('./operations.html',import.meta.url),'utf8');
 const hq=readFileSync(new URL('./hq.js',import.meta.url),'utf8');
 const relistMigration=readFileSync(new URL('../supabase/migrations/20260808183858_relist_pending_state_machine_20260808.sql',import.meta.url),'utf8');
@@ -17,7 +22,9 @@ assert.match(system,/hq_email_sync_runs/,'HQ System must read the latest Gmail r
 assert.doesNotMatch(hq,/hq-gmail-oauth\/authorize|Jednorazowa zgoda dla Kosza Gmail/,'The shared shell must not reinsert retired OAuth controls.');
 assert.match(system,/aktualnie otwarte/);
 assert.match(system,/BŁĄD SYNCHRONIZACJI/);
-assert.match(operations,/Stan automatyzacji/);
+assert.match(operations,/Stan na teraz/);
+assert.match(operations,/details id="vinted-center" class="fold"/,'Vinted Center lives in a fold of Sprawy i system.');
+assert.match(operations,/id="sessionAlert"/,'A Vinted session that needs a new login must be visible at the top.');
 assert.match(operations,/Kolejka transakcji/);
 assert.match(operations,/RELIST PENDING/);
 assert.match(operations,/relistCandidates/);
