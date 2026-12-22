@@ -235,3 +235,10 @@ Nie uznajemy sukcesu na podstawie samego HTTP 200 lub zielonego workflow. Wdroż
 - **Portfel:** saldo dostępne i „w drodze”. „W drodze” musi równać się sumie otwartych zamówień sprzedaży (21.12: 638,84 zł = 4 zamówienia); rozjazd dłuższy niż 26 h → Sprawy. Historia portfela wymaga silnego uwierzytelnienia (2FA) Miki, więc HQ jej nie czyta.
 - **Sprawy:** nowe rodzaje spraw z opisem i przyciskiem „Zamknij z notatką” (zamknięcie nie zmienia Ledgera); kafel „Źródło transakcji” pokazuje, czy działa Vinted, czy Gmail przejął.
 - **Dane:** Wrangler (8578229244) → DEN-368 (zakup umowny 1 zł 01.01.2026, sprzedaż 82,46 zł 14.12.2026, decyzja Miki), usunięty z listy wyłączeń; Polo (7849353377) → REC-V-7849353377.
+
+## 19. Relisty i zamknięte ogłoszenia według stanu konta – 22.12.2026
+
+- **Relist** = stare ogłoszenie usunięte z konta Vinted (pełny odczyt konta) i nowe aktywne ogłoszenie tego samego DEN. DEN zostaje ten sam, Ledger dostaje zdarzenie „relist potwierdzony stanem konta”, historia ogłoszeń w `hq_vinted_listing_lineage`. Bez czekania na dwa publiczne odczyty.
+- Stare ogłoszenie sprzedane (zamówienie na Vinted) → nigdy relist. Stare ogłoszenie wciąż na koncie (ukryte, szkic, w weryfikacji, zamknięte, aktywne) → nie relist; kandydat czeka z dokładnym powodem na Twoją decyzję. Gdy stan konta jest nieznany (odczyt konta niedostępny), działa dawna reguła dwóch odczytów.
+- **Zamknięte ogłoszenia:** Vinted podaje „sposób zamknięcia” (21.12: wszystkie 54 zamknięte = „sold”). Zamówienie lub „sold” przy DEN sprzedanym w kanonie → SOLD. „Sold” bez zamówienia na Vinted przy wystawionym DEN → sprawa `LISTING_MARKED_SOLD_NO_ORDER` (ręczna sprzedaż z adnotacją w Akcjach). Inne zamknięcie → `LISTING_CLOSED_WITHOUT_ORDER`.
+- Stan na 22.12 po wdrożeniu: 85 wystawionych DEN widocznych, 52 sprzedane wyjaśnione, 75 starych sprzedaży bez ogłoszenia na koncie; Sprawy: 0. Pierwsze przebiegi: 160 ogłoszeń ze stanami, 2831 kategorii (15 jeansy, 13 spodnie), portfel „w drodze” 638,84 zł = 4 otwarte sprzedaże; Gmail w trybie zapasowym.
