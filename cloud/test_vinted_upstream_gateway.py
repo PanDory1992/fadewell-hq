@@ -358,6 +358,9 @@ class ToolsTest(Base):
             def claim_relist(self, run_id):
                 return None
 
+            def claim_draft_check(self, run_id):
+                return None
+
             def finish(self, cid, state, mode, result=None, error=None):
                 done.append((cid, state, mode, result, error))
 
@@ -409,6 +412,28 @@ class ToolsTest(Base):
         self.assertEqual([c[1] for c in fake.calls], ['https://api.vinted.pl/messaging/main/conversations/123/replies',
                                                       'https://www.vinted.pl/api/v2/transactions/10/offers'])
         self.assertIn('tylko cena', done[3][4])
+
+    def test_storage_retry_only_on_server_errors(self):
+        import requests
+        import vinted_gateway_tools as tools
+
+        def responses(*codes):
+            seq = list(codes)
+
+            def send():
+                r = requests.Response()
+                r.status_code = seq.pop(0)
+                return r
+            return send, seq
+        send, seq = responses(520, 502, 200)
+        self.assertEqual(tools.storage_retry(send, sleep=lambda s: None).status_code, 200)
+        send, seq = responses(520, 520, 520)
+        with self.assertRaises(requests.HTTPError):
+            tools.storage_retry(send, sleep=lambda s: None)
+        send, seq = responses(403, 200)
+        with self.assertRaises(requests.HTTPError):
+            tools.storage_retry(send, sleep=lambda s: None)
+        self.assertEqual(seq, [200])
 
     def test_chat_write_endpoints(self):
         import vinted_gateway_tools as tools

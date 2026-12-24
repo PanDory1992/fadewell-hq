@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 
 import requests
@@ -67,6 +68,7 @@ def confirmed_chat_write(call: dict) -> bool:
     return (call.get('capability') in CHAT_WRITES and call.get('requested_via') == 'CHAT'
             and bool(call.get('approved_at')) and bool((call.get('approval') or {}).get('confirmed_words')))
 MAX_RELIST_PREVIEWS_PER_RUN = 3
+MAX_DRAFT_CHECKS_PER_RUN = 10
 RELIST_BUCKET = 'hq-relist-photos'
 MAX_RESULT_CHARS = 200_000
 LIVE = frozenset(name for name, kind in CAPABILITIES.items() if kind is Kind.READ)
@@ -75,6 +77,24 @@ BLOCK_REASON = {
     Kind.AUTOMATION: 'Automatyzacja: zablokowana w HQ, bez masowych działań na koncie.',
     Kind.CHECKOUT: 'Checkout: HQ nie kupuje i nie płaci. Zakup finalizujesz w Vinted.',
 }
+
+
+STORAGE_RETRY_WAITS = (3, 8)
+
+
+def storage_retry(send, sleep=time.sleep):
+    """HQ Storage only (never Vinted): retry server errors and dropped connections twice."""
+    for wait in (*STORAGE_RETRY_WAITS, None):
+        try:
+            r = send()
+        except (requests.ConnectionError, requests.Timeout):
+            if wait is None:
+                raise
+        else:
+            if r.status_code < 500 or wait is None:
+                r.raise_for_status()
+                return r
+        sleep(wait)
 
 
 class Hq:
@@ -95,6 +115,10 @@ class Hq:
         row = self.rpc('claim_hq_relist_job', {'p_run_id': run_id})
         return row if isinstance(row, dict) and row.get('id') else None
 
+    def claim_draft_check(self, run_id: str):
+        row = self.rpc('claim_hq_draft_check', {'p_run_id': run_id})
+        return row if isinstance(row, dict) and row.get('id') else None
+
     def patch_relist(self, job_id: str, patch: dict) -> None:
         r = requests.patch(f'{self.base}/hq_vinted_relist_jobs', headers={**self.headers, 'Prefer': 'return=minimal'},
                            params={'id': f'eq.{job_id}'}, json=patch, timeout=30)
@@ -104,14 +128,15 @@ class Hq:
         return self.base.replace('/rest/v1', '/storage/v1/object') + f'/{RELIST_BUCKET}/{key}'
 
     def storage_get(self, key: str):
-        r = requests.get(self._object(key), headers={k: v for k, v in self.headers.items() if k != 'Content-Type'}, timeout=60)
-        r.raise_for_status()
+        r = storage_retry(lambda: requests.get(self._object(key), timeout=60,
+                                               headers={k: v for k, v in self.headers.items() if k != 'Content-Type'}))
         return r.content, r.headers.get('content-type', '').split(';')[0]
 
     def storage_put(self, key: str, data: bytes, ctype: str) -> None:
-        r = requests.post(self._object(key), data=data, timeout=60,
-                          headers={**self.headers, 'Content-Type': ctype, 'x-upsert': 'true'})
-        r.raise_for_status()
+        # Our own bucket, upsert: safe to repeat. A one-off 5xx from Storage (24.12.2026:
+        # a single 520) must not stop a relist before anything was changed on Vinted.
+        storage_retry(lambda: requests.post(self._object(key), data=data, timeout=60,
+                                            headers={**self.headers, 'Content-Type': ctype, 'x-upsert': 'true'}))
 
     def finish(self, call_id: str, state: str, mode: str, result=None, error=None):
         r = requests.patch(f'{self.base}/hq_vinted_gateway_calls', headers={**self.headers, 'Prefer': 'return=minimal'},
@@ -210,6 +235,22 @@ def drain_relists(hq: 'Hq', open_gateway, run_id: str) -> dict[str, int]:
             out = vinted_relist.run_execute(gateway.client, gateway.guard, job, save=hq.patch_relist, rpc=hq.rpc, photos=photos)
         counts[out['state']] = counts.get(out['state'], 0) + 1
         print(f"relist {job['id']} {job['state']} -> {out['state']}")
+        if gateway.guard.denied:
+            return counts
+    checks = 0
+    while checks < MAX_DRAFT_CHECKS_PER_RUN:
+        job = hq.claim_draft_check(run_id)
+        if job is None:
+            break
+        gateway = open_gateway()
+        checks += 1
+        try:
+            out = vinted_relist.run_draft_check(gateway.client, job, save=hq.patch_relist, rpc=hq.rpc)
+        except Exception as exc:  # read-only: nothing changed on Vinted, the job keeps waiting
+            out = {'state': 'DRAFT_READY'}
+            print(f'::warning title=Draft check failed::{type(exc).__name__}')
+        key = 'DRAFT_LINKED' if out['state'] == 'DONE' else f"DRAFT_CHECK_{out['state']}"
+        counts[key] = counts.get(key, 0) + 1
         if gateway.guard.denied:
             break
     return counts
