@@ -49,6 +49,10 @@ detail or gallery failure cannot interrupt ledger snapshots or reconciliation.
 - A listing absent from one wardrobe response is unchanged. Absence is not
   evidence of a sale, deletion or hidden state; explicit HQ sale and Storefront
   visibility actions own those decisions.
+- A listing HQ knows was replaced stops being offered (`available = false`,
+  never `sold`): HQ deleted it in a relist, or its DEN now points to another
+  Vinted listing. If it is in fact still live, the next Storefront read marks it
+  available again.
 - Only a canonical `SOLD` state in `hq_ledger_items` marks the public record as
   sold and moves it into the Pair Archive.
 - Published sold records are retained permanently.
