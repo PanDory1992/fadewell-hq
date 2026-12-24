@@ -74,7 +74,9 @@ function renderPanel(){
   }
   const head=`<div class="row-actions"><span class="status ${level(job.state)}">${safe(STATE[job.state]||job.state)}</span><span class="muted small">zlecenie z ${safe(dateTime(job.requested_at))}${job.mode&&job.confirmed_at?` · tryb: ${job.mode==='DRAFT'?'szkic':'publikacja od razu'}`:''}</span></div>`;
   if(['PREVIEW_QUEUED','QUEUED','RUNNING'].includes(job.state)){
-    $('panel').innerHTML=head+`<p>${job.state==='PREVIEW_QUEUED'?'HQ czyta ogłoszenie z Vinted (zwykle do 2 minut).':'Relist trwa — HQ wykonuje kroki z odstępami, całość zajmuje kilka minut. Możesz zamknąć tę stronę.'}</p>${steps(job)}${job.state!=='RUNNING'?'<p class="row-actions"><button class="secondary" id="cancelBtn">Anuluj</button><span id="panelNote" class="muted small"></span></p>':''}`;
+    const since=job.state==='PREVIEW_QUEUED'?job.requested_at:job.state==='QUEUED'?job.confirmed_at:null,waiting=since?Math.round((Date.now()-new Date(since))/60000):0;
+    const slow=waiting>=3?`<p class="notice small">Czeka już ${waiting} min — dłużej niż zwykle. Zwykle to GitHub, który nie przydzielił jeszcze maszyny. HQ samo anuluje zawieszony przebieg (po około 8–10 minutach) i uruchomi wykonawcę ponownie; nic nie musisz robić. Na Vinted nic się w tym czasie nie dzieje.</p>`:'';
+    $('panel').innerHTML=head+`<p>${job.state==='PREVIEW_QUEUED'?'HQ czyta ogłoszenie z Vinted (zwykle do 2 minut).':'Relist trwa — HQ wykonuje kroki z odstępami, całość zajmuje kilka minut. Możesz zamknąć tę stronę.'}</p>${slow}${steps(job)}${job.state!=='RUNNING'?'<p class="row-actions"><button class="secondary" id="cancelBtn">Anuluj</button><span id="panelNote" class="muted small"></span></p>':''}`;
     $('cancelBtn')&&($('cancelBtn').onclick=()=>cancel(job));
     poll=setTimeout(refreshJobs,5000);return;
   }

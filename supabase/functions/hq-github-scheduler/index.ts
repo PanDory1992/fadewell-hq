@@ -38,6 +38,7 @@ Deno.serve(async request => {
   if (!githubToken) return json({ error: 'GitHub workflow token is not configured.' }, 503);
 
   const payload = await request.json().catch(() => ({}));
+  if (payload?.action === 'unstick') return json({ cancelled: await unstickRuns() });
   const workflow = String(payload?.workflow || '');
   const target = workflows.get(workflow);
   if (!target) return json({ error: 'Unsupported workflow.' }, 400);
@@ -64,3 +65,45 @@ Deno.serve(async request => {
   }
   return json({ dispatched: true, workflow, scheduler: projectUrl }, 202);
 });
+
+// Runs of these workflows that GitHub never gave a machine to (no step started
+// after 8 minutes) hold the shared concurrency group and block the queue
+// (24.12.2026: a stuck run blocked the relist previews for 20 minutes). They
+// did nothing on Vinted, so cancelling them is safe; the database re-wakes
+// whatever was waiting. Called by pg_cron every 5 minutes.
+const watched = new Set(['vinted-gateway-tool.yml', 'vinted-cloud-sync.yml', 'purchase-photo-capture.yml',
+  'vinted-order-reconcile.yml', 'storefront-sync.yml']);
+const stuckAfterMs = 8 * 60 * 1000;
+
+async function github(path: string, init: RequestInit = {}) {
+  return fetch(`https://api.github.com/repos/${repository}${path}`, {
+    ...init,
+    headers: {
+      accept: 'application/vnd.github+json',
+      authorization: `Bearer ${githubToken}`,
+      'user-agent': 'fadewell-hq-supabase-scheduler',
+      'x-github-api-version': '2022-11-28',
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
+}
+
+async function unstickRuns(): Promise<number[]> {
+  const cancelled: number[] = [];
+  for (const status of ['in_progress', 'queued']) {
+    const listed = await github(`/actions/runs?status=${status}&per_page=30`);
+    if (!listed.ok) continue;
+    for (const run of (await listed.json()).workflow_runs || []) {
+      if (!watched.has(String(run.path || '').split('/').pop())) continue;
+      const jobsResponse = await github(`/actions/runs/${run.id}/jobs`);
+      if (!jobsResponse.ok) continue;
+      const jobs = (await jobsResponse.json()).jobs || [];
+      const stuck = jobs.length > 0 && jobs.every((job: { steps?: unknown[]; started_at?: string; created_at?: string }) =>
+        (job.steps || []).length === 0 && Date.now() - Date.parse(job.started_at || job.created_at || run.created_at) > stuckAfterMs);
+      if (!stuck) continue;
+      const forced = await github(`/actions/runs/${run.id}/force-cancel`, { method: 'POST' });
+      if (forced.ok) cancelled.push(run.id);
+    }
+  }
+  return cancelled;
+}
