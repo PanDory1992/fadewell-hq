@@ -157,6 +157,19 @@ def rec_listing_ids():
     return {str(row["vinted_item_id"]) for row in response.json()}
 
 
+def listing_draft_claims():
+    """Listings HQ created as drafts for a named DEN: HQ links those itself (never by title)."""
+    try:
+        response = requests.get(f"{SUPABASE_URL}/rest/v1/hq_listing_drafts", headers={"apikey": SERVICE_KEY, "Authorization": f"Bearer {SERVICE_KEY}"},
+                                params={"select": "draft_vinted_item_id,item_id", "state": "in.(DRAFT_READY,NEEDS_CHECK)", "draft_vinted_item_id": "not.is.null", "limit": "1000"}, timeout=60)
+        response.raise_for_status()
+        rows = response.json()
+    except requests.RequestException as error:
+        print(f"Listing draft claims unavailable ({error}); skipping auto-links this cycle")
+        return None
+    return {str(row["draft_vinted_item_id"]): row.get("item_id") for row in rows}
+
+
 def unresolved_live_listings(live_items, linked_ids):
     """Retry a safe relist match until an active listing is actually linked.
 
@@ -244,6 +257,13 @@ def main():
         candidates = eligible_unlisted_items() + eligible_relist_items(active_vinted_ids)
         new_listings = [listing for listing in live_items if str(listing["id"]) not in seen_before]
         resolver_listings = unresolved_live_listings(live_items, linked_listing_ids())
+        draft_claims = listing_draft_claims()
+        if draft_claims is None:
+            resolver_listings = []
+        else:
+            resolver_listings = [listing for listing in resolver_listings if str(listing["id"]) not in draft_claims]
+            claimed_dens = {item_id for item_id in draft_claims.values() if item_id}
+            candidates = [item for item in candidates if item["item_id"] not in claimed_dens]
         description_limit = 5
         for listing in new_listings[:description_limit]:
             listing["description"] = fetch_new_listing_description(listing["id"])

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Szkice ze zdjęć · FADEWELL HQ</title><link rel="stylesheet" href="hq.css">
+<style>
+.dr-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:6px;margin:10px 0}
+.dr-photos img{width:100%;aspect-ratio:3/4;object-fit:cover;border:1px solid var(--line)}
+.dr-text{white-space:pre-wrap;max-height:320px;overflow:auto;border:1px solid var(--line);padding:10px;margin:6px 0}
+.dr-cols{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media (max-width:700px){.dr-cols{grid-template-columns:1fr}}
+.dr-steps{list-style:none;padding:0;margin:8px 0}
+.dr-steps li{padding:3px 0;border-bottom:1px dashed var(--line)}
+.dr-changed{color:var(--brown);font-weight:600}
+</style>
+<main>
+  <header class="top"><div><div class="eyebrow">FADEWELL HQ · SZKICE</div><h1>Szkice ze zdjęć</h1><p class="muted">Szkice przygotowane w czacie według FALKA CURE. HQ tworzy na Vinted tylko szkic po Twoim „tak”; publikujesz sam.</p></div><span class="badge">Zapis na Vinted tylko na Twoje polecenie</span></header>
+  <nav id="nav"></nav><div class="row-actions"><button id="login">Zaloguj przez GitHub</button><button id="logout" hidden class="secondary">Wyloguj</button><span id="status" class="muted small"></span></div>
+  <section id="app" hidden>
+    <div class="section-title"><h2>W toku</h2><span id="openCount" class="muted small"></span></div>
+    <div id="open"></div>
+    <div class="section-title"><h2>Historia</h2></div>
+    <div id="done"></div>
+    <p class="muted small">Po publikacji HQ przypina ogłoszenie do DEN i dopisuje „Wystawienie” w Ledgerze. Obok szkicu zapisuje wersję, którą opublikowałeś — widać, co poprawiłeś.</p>
+  </section>
+</main>
+<script type="module">
+import{shell,$,safe,money,sb,dateTime}from'./hq.js?v=20261202-live-refresh';
+
+const STATE={PREPARING:'Przygotowanie w czacie',QUEUED:'W kolejce',RUNNING:'Tworzę szkic',DRAFT_READY:'Szkic na Vinted',DONE:'Opublikowany',FAILED:'Nieudany',NEEDS_CHECK:'Wymaga sprawdzenia',CANCELLED:'Anulowany'};
+const STEP={photos:'Zdjęcia z HQ',draft:'Szkic utworzony na Vinted',check:'Sprawdzenie publikacji',link:'DEN przypięty do ogłoszenia'};
+const OPEN=['PREPARING','QUEUED','RUNNING','DRAFT_READY','FAILED','NEEDS_CHECK'];
+const level=s=>s==='DONE'||s==='DRAFT_READY'?'ok':['FAILED','NEEDS_CHECK'].includes(s)?'bad':'warning';
+let drafts=[],urls=new Map(),poll=null;
+
+const steps=d=>(d.steps||[]).length?`<ul class="dr-steps">${d.steps.map(s=>`<li><span class="${s.ok?'ok':'bad'}">${s.ok?'✓':'✕'}</span> ${safe(STEP[s.step]||s.step)}${s.note?` <span class="muted small">· ${safe(s.note)}</span>`:''} <span class="muted small">· ${safe(dateTime(s.at))}</span></li>`).join('')}</ul>`:'';
+function changes(d){
+  const f=d.fields||{},p=d.published;if(!p)return'';
+  const out=[];
+  if((p.title||'')!==(f.title||''))out.push('tytuł');
+  if(Number(p.price)!==Number(f.price))out.push(`cena ${money(f.price)} → ${money(p.price)}`);
+  if((p.description||'').trim()!==(f.description||'').trim())out.push('opis');
+  return out.length?`<p class="dr-changed">Poprawiłeś: ${out.map(safe).join(', ')}</p><div class="dr-cols"><div><p class="muted small">Szkic z HQ</p><div class="dr-text small">${safe(f.title||'')}\n\n${safe(f.description||'')}</div></div><div><p class="muted small">Opublikowane</p><div class="dr-text small">${safe(p.title||'')}\n\n${safe(p.description||'')}</div></div></div>`:'<p class="muted small">Opublikowane bez zmian w tytule, cenie i opisie.</p>';
+}
+function card(d){
+  const f=d.fields||{},b=d.price_basis||{};
+  const photos=(d.photo_keys||[]).map(k=>urls.get(k)).filter(Boolean);
+  const actions=[];
+  if(d.state==='DRAFT_READY')actions.push(d.check_requested_at?'<span class="notice small">Sprawdzam szkic na Vinted (zwykle do 2 minut)…</span>':`<button data-check="${d.id}">Opublikowałem — sprawdź teraz</button>`);
+  if(['PREPARING','QUEUED','DRAFT_READY','FAILED','NEEDS_CHECK'].includes(d.state))actions.push(`<button class="secondary" data-cancel="${d.id}">${d.state==='DRAFT_READY'?'Anuluj czekanie':'Anuluj'}</button>`);
+  const price=b.status==='READY'?`<span class="muted small"> · wycena HQ: sprzedaż ok. ${money(b.expected_close)} (${safe(b.confidence)}), ${safe(b.reason||'')}</span>`:b.status?'<span class="muted small"> · za mało własnych sprzedaży do wyceny</span>':'';
+  return`<article class="card">
+    <p><span class="status ${level(d.state)}">${safe(STATE[d.state]||d.state)}</span> <b>${safe(d.item_id||'bez DEN')}</b> <span class="muted small">· ${safe(dateTime(d.created_at))}${d.draft_vinted_item_id?` · szkic ${safe(d.draft_vinted_item_id)}`:''}${d.new_vinted_item_id?` · <a href="https://www.vinted.pl/items/${safe(d.new_vinted_item_id)}" target="_blank" rel="noopener">ogłoszenie</a>`:''}</span></p>
+    <h3>${safe(f.title||'(tytuł w przygotowaniu)')}</h3><p><b>${f.price?money(f.price):''}</b>${price}</p>
+    ${photos.length?`<div class="dr-photos">${photos.map(u=>`<img src="${safe(u)}" alt="" loading="lazy">`).join('')}</div>`:''}
+    ${d.error?`<p class="notice">${safe(d.error)}</p>`:''}
+    ${d.state==='DRAFT_READY'?'<p>Szkic jest na Vinted. Otwórz go w aplikacji, sprawdź i opublikuj; HQ przypnie go do DEN.</p>':''}
+    ${changes(d)}
+    ${d.analysis?`<details><summary class="muted small">Deep Expert Analysis</summary><div class="dr-text small">${safe(d.analysis)}</div></details>`:''}
+    ${f.description?`<details><summary class="muted small">Opis w szkicu (${safe(f.description.length)} znaków)</summary><div class="dr-text small">${safe(f.description)}</div></details>`:''}
+    ${steps(d)}
+    ${actions.length?`<p class="row-actions">${actions.join('')}<span class="muted small" data-note="${d.id}"></span></p>`:''}
+  </article>`;
+}
+async function wake(){try{await sb.functions.invoke('hq-vinted-tools',{body:{action:'wake'}});}catch{}}
+async function load(){
+  clearTimeout(poll);
+  const{data,error}=await sb.from('hq_listing_drafts').select('*').order('created_at',{ascending:false}).limit(60);
+  if(error)throw error;drafts=data||[];
+  const keys=[...new Set(drafts.slice(0,20).flatMap(d=>d.photo_keys||[]))].filter(k=>!urls.has(k));
+  for(let i=0;i<keys.length;i+=100){const r=await sb.storage.from('hq-listing-photos').createSignedUrls(keys.slice(i,i+100),3600);(r.data||[]).forEach((p,n)=>{if(p?.signedUrl)urls.set(keys[i+n],p.signedUrl)});}
+  const open=drafts.filter(d=>OPEN.includes(d.state)),done=drafts.filter(d=>!OPEN.includes(d.state));
+  $('openCount').textContent=open.length?`${open.length} w toku`:'';
+  $('open').innerHTML=open.length?open.map(card).join(''):'<p class="muted">Nic w toku. Wyślij zdjęcia w czacie, żeby przygotować nowy szkic.</p>';
+  $('done').innerHTML=done.length?done.map(card).join(''):'<p class="muted">Jeszcze brak.</p>';
+  document.querySelectorAll('[data-check]').forEach(b=>b.onclick=async()=>{b.disabled=true;const{error}=await sb.rpc('request_hq_draft_check');if(error){b.disabled=false;note(b.dataset.check,error.message);return;}await wake();await load();});
+  document.querySelectorAll('[data-cancel]').forEach(b=>b.onclick=async()=>{if(!confirm('Anulować? HQ niczego nie zmieni na Vinted (szkic, jeśli jest, zostaje w Vinted).'))return;const{error}=await sb.rpc('cancel_hq_listing_draft',{p_draft_id:b.dataset.cancel});if(error){note(b.dataset.cancel,error.message);return;}await load();});
+  if(open.some(d=>['QUEUED','RUNNING'].includes(d.state)||d.check_requested_at))poll=setTimeout(load,5000);
+}
+const note=(id,text)=>{const el=document.querySelector(`[data-note="${id}"]`);if(el)el.textContent=text;};
+if(await shell('drafts.html')){$('app').hidden=false;try{await load();}catch(error){$('open').innerHTML=`<p class="notice">Nie udało się wczytać: ${safe(error.message||error)}</p>`;}}
+</script>

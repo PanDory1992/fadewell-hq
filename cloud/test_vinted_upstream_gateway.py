@@ -361,6 +361,12 @@ class ToolsTest(Base):
             def claim_draft_check(self, run_id):
                 return None
 
+            def claim_listing_draft(self, run_id):
+                return None
+
+            def claim_listing_draft_check(self, run_id):
+                return None
+
             def finish(self, cid, state, mode, result=None, error=None):
                 done.append((cid, state, mode, result, error))
 

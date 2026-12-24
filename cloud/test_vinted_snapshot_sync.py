@@ -132,6 +132,14 @@ class SnapshotPaginationTests(unittest.TestCase):
         listings = [{"id": "9494323317"}, {"id": "9405604352"}]
         self.assertEqual(sync.unresolved_live_listings(listings, {"9405604352"}), [{"id": "9494323317"}])
 
+    def test_hq_listing_drafts_are_never_title_matched(self):
+        rows = [{"draft_vinted_item_id": 7000000003, "item_id": "DEN-400"}]
+        with patch.object(sync.requests, "get", return_value=Response(rows)) as get:
+            self.assertEqual(sync.listing_draft_claims(), {"7000000003": "DEN-400"})
+        self.assertIn("hq_listing_drafts", get.call_args.args[0])
+        with patch.object(sync.requests, "get", side_effect=sync.requests.ConnectionError("down")):
+            self.assertIsNone(sync.listing_draft_claims())
+
     def test_live_metadata_refresh_uses_service_rpc(self):
         response = SimpleNamespace(raise_for_status=lambda: None, json=lambda: 1)
         with patch.object(sync.requests, "post", return_value=response) as post:

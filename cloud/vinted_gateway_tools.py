@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 
 import requests
 
+import vinted_listing_draft
 import vinted_relist
 from vinted_capability_schema import _matches, schemas
 from vinted_gateway_v2 import CAPABILITIES, Kind
@@ -69,6 +70,7 @@ def confirmed_chat_write(call: dict) -> bool:
             and bool(call.get('approved_at')) and bool((call.get('approval') or {}).get('confirmed_words')))
 MAX_RELIST_PREVIEWS_PER_RUN = 3
 MAX_DRAFT_CHECKS_PER_RUN = 10
+LISTING_BUCKET = 'hq-listing-photos'
 RELIST_BUCKET = 'hq-relist-photos'
 MAX_RESULT_CHARS = 200_000
 LIVE = frozenset(name for name, kind in CAPABILITIES.items() if kind is Kind.READ)
@@ -118,6 +120,25 @@ class Hq:
     def claim_draft_check(self, run_id: str):
         row = self.rpc('claim_hq_draft_check', {'p_run_id': run_id})
         return row if isinstance(row, dict) and row.get('id') else None
+
+    def claim_listing_draft(self, run_id: str):
+        row = self.rpc('claim_hq_listing_draft', {'p_run_id': run_id})
+        return row if isinstance(row, dict) and row.get('id') else None
+
+    def claim_listing_draft_check(self, run_id: str):
+        row = self.rpc('claim_hq_listing_draft_check', {'p_run_id': run_id})
+        return row if isinstance(row, dict) and row.get('id') else None
+
+    def patch_listing_draft(self, draft_id: str, patch: dict) -> None:
+        r = requests.patch(f'{self.base}/hq_listing_drafts', headers={**self.headers, 'Prefer': 'return=minimal'},
+                           params={'id': f'eq.{draft_id}'}, json=patch, timeout=30)
+        r.raise_for_status()
+
+    def listing_photo(self, key: str):
+        r = storage_retry(lambda: requests.get(
+            self.base.replace('/rest/v1', '/storage/v1/object') + f'/{LISTING_BUCKET}/{key}', timeout=60,
+            headers={k: v for k, v in self.headers.items() if k != 'Content-Type'}))
+        return r.content, r.headers.get('content-type', '').split(';')[0]
 
     def patch_relist(self, job_id: str, patch: dict) -> None:
         r = requests.patch(f'{self.base}/hq_vinted_relist_jobs', headers={**self.headers, 'Prefer': 'return=minimal'},
@@ -256,6 +277,42 @@ def drain_relists(hq: 'Hq', open_gateway, run_id: str) -> dict[str, int]:
     return counts
 
 
+def drain_listing_drafts(hq: 'Hq', open_gateway, run_id: str) -> dict[str, int]:
+    """One new listing draft per run (one write step), then the publish checks (read-only)."""
+    counts: dict[str, int] = {}
+    job = hq.claim_listing_draft(run_id)
+    gateway = None
+    if job is not None:
+        try:
+            gateway = open_gateway()
+        except ConfigError:
+            hq.patch_listing_draft(job['id'], {'state': 'FAILED', 'finished_at': datetime.now(timezone.utc).isoformat(),
+                                               'error': 'Sesja Vinted w HQ jest nieprawidłowa — zaloguj się ponownie. Nic nie zmieniono.'})
+            raise
+        out = vinted_listing_draft.run_create(gateway.client, gateway.guard, job, save=hq.patch_listing_draft,
+                                              storage_get=hq.listing_photo, workdir=vinted_relist.new_workdir())
+        counts[f"LISTING_{out['state']}"] = 1
+        print(f"listing draft {job['id']} -> {out['state']}")
+        if gateway.guard.denied:
+            return counts
+    checks = 0
+    while checks < MAX_DRAFT_CHECKS_PER_RUN:
+        job = hq.claim_listing_draft_check(run_id)
+        if job is None:
+            break
+        gateway = open_gateway()
+        checks += 1
+        try:
+            out = vinted_listing_draft.run_check(gateway.client, job, save=hq.patch_listing_draft, rpc=hq.rpc)
+        except Exception as exc:  # read-only: nothing changed on Vinted
+            out = {'state': 'DRAFT_READY'}
+            print(f'::warning title=Listing draft check failed::{type(exc).__name__}')
+        key = 'LISTING_LINKED' if out['state'] == 'DONE' else f"LISTING_CHECK_{out['state']}"
+        counts[key] = counts.get(key, 0) + 1
+        if gateway.guard.denied:
+            break
+    return counts
+
 def main() -> int:
     env = dict(os.environ)
     hq = Hq(env['SUPABASE_URL'], env['SUPABASE_SERVICE_ROLE_KEY'])
@@ -279,6 +336,12 @@ def main() -> int:
         print(f'::error title=Relist not started::Gateway session invalid ({type(exc).__name__})')
     except Exception as exc:  # the call queue still runs; a running relist expires to NEEDS_CHECK
         print(f'::error title=Relist worker stopped::{type(exc).__name__}')
+    try:
+        relists.update(drain_listing_drafts(hq, open_gateway, run_id))
+    except ConfigError as exc:
+        print(f'::error title=Listing draft not started::Gateway session invalid ({type(exc).__name__})')
+    except Exception as exc:  # a running draft expires to NEEDS_CHECK
+        print(f'::error title=Listing draft worker stopped::{type(exc).__name__}')
     for _ in range(MAX_CALLS_PER_RUN):
         call = hq.claim(run_id)
         if call is None:
