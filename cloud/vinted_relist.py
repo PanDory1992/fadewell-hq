@@ -393,6 +393,32 @@ def _link(job: Job, item: dict, rpc) -> dict:
     return {'state': 'DONE', 'error': None}
 
 
+def run_draft_check(client, row: dict, *, save, rpc) -> dict:
+    """The owner says the draft is published: one read of that listing (read-only).
+
+    Live -> link the DEN now. Still a draft, hidden, closed or under review -> leave
+    the job waiting (the account read keeps watching it). Gone -> leave it to the
+    draft follow-up, which never guesses which listing it became.
+    """
+    job = Job(row, save)
+    draft = str(row['draft_vinted_item_id'])
+    cur, r = read_listing(client, draft)
+    if cur is None:
+        job.step('check', False, 'Vinted nie ma już ogłoszenia o tym ID' if is_gone(r) else (r.error_reason or f'HTTP {r.status}'))
+        job.save()
+        return {'state': 'DRAFT_READY', 'error': None}
+    waiting = {'is_draft': 'to wciąż szkic', 'is_processing': 'w weryfikacji Vinted', 'is_hidden': 'ukryte',
+               'is_closed': 'zamknięte'}
+    notes = [label for key, label in waiting.items() if cur.get(key) is True]
+    if notes:
+        job.step('check', False, ', '.join(notes))
+        job.save()
+        return {'state': 'DRAFT_READY', 'error': None}
+    job.step('check', note='opublikowane')
+    item = {**cur, 'id': cur.get('id') or draft}
+    return _link(job, item, rpc)
+
+
 def _publish_retry(client, guard, job: Job, old: str, rpc, photos: Photos, sleep) -> dict:
     backup = job.row.get('backup') or {}
     fields = backup.get('fields') or {}

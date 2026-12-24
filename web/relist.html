@@ -35,7 +35,7 @@ const params=new URLSearchParams(location.search);
 let itemId=params.get('item'),item=null,limits=null,jobs=[],snapshot=null,poll=null,choice={mode:'DRAFT',photos:'NEW'},files=[];
 const OPEN=['PREVIEW_QUEUED','PREVIEW_READY','QUEUED','RUNNING','DRAFT_READY','FAILED','NEEDS_CHECK'];
 const STATE={PREVIEW_QUEUED:'Przygotowuję podgląd',PREVIEW_READY:'Podgląd gotowy',PREVIEW_FAILED:'Podgląd niemożliwy',QUEUED:'W kolejce',RUNNING:'W toku',DRAFT_READY:'Szkic gotowy',DONE:'Zakończony',FAILED:'Nieudany',NEEDS_CHECK:'Wymaga sprawdzenia',CANCELLED:'Anulowany'};
-const STEP={read:'Odczyt ogłoszenia',backup:'Kopia danych i zdjęć w HQ',draft:'Szkic utworzony na Vinted',delete:'Stare ogłoszenie usunięte',wait_gone:'Vinted potwierdził zniknięcie starego',publish:'Nowe ogłoszenie opublikowane',link:'DEN przeniesiony na nowe ogłoszenie',check_old:'Sprawdzenie, że stare zniknęło',found_copy:'Znaleziono już opublikowaną kopię',error:'Przerwanie'};
+const STEP={read:'Odczyt ogłoszenia',backup:'Kopia danych i zdjęć w HQ',draft:'Szkic utworzony na Vinted',delete:'Stare ogłoszenie usunięte',wait_gone:'Vinted potwierdził zniknięcie starego',publish:'Nowe ogłoszenie opublikowane',link:'DEN przeniesiony na nowe ogłoszenie',check_old:'Sprawdzenie, że stare zniknęło',check:'Sprawdzenie publikacji szkicu',found_copy:'Znaleziono już opublikowaną kopię',error:'Przerwanie'};
 const level=s=>['DONE','PREVIEW_READY','DRAFT_READY'].includes(s)?'ok':['FAILED','NEEDS_CHECK','PREVIEW_FAILED'].includes(s)?'bad':'warning';
 const current=()=>{const j=jobs[0];return j&&OPEN.includes(j.state)?j:null};
 const say=(text,cls='muted small')=>{const el=$('panelNote');if(el){el.textContent=text;el.className=cls;}};
@@ -82,8 +82,11 @@ function renderPanel(){
   }
   if(job.state==='PREVIEW_READY'){renderPreview(job,head);return;}
   if(job.state==='DRAFT_READY'){
-    $('panel').innerHTML=head+`<p><b>Szkic jest na Vinted</b> (ID ${safe(job.draft_vinted_item_id)}). Stare ogłoszenie zostało usunięte, więc do publikacji przedmiot nie jest widoczny dla kupujących.</p><ol><li>Otwórz Vinted i znajdź szkic wśród swoich ogłoszeń.</li><li>Podmień zdjęcia (HQ wgrało obecne).</li><li>Opublikuj szkic.</li></ol><p class="muted small">Po publikacji HQ samo przeniesie DEN na nowe ogłoszenie przy najbliższym odczycie konta (za dnia do godziny, w nocy do 3 godzin) i dopisze zdarzenie w Ledgerze.</p>${job.error?`<p class="notice">${safe(job.error)}</p>`:''}${steps(job)}<details><summary class="muted small">Nie publikujesz tego szkicu?</summary><p class="muted small">Anulowanie tylko kończy czekanie HQ — nie usuwa szkicu i nie przywraca starego ogłoszenia. DEN trafi wtedy do Spraw jako usunięte ogłoszenie.</p><button class="secondary" id="cancelBtn">Anuluj czekanie</button></details><span id="panelNote" class="muted small"></span>`;
-    $('cancelBtn').onclick=()=>cancel(job,'Anulować czekanie na publikację szkicu?');return;
+    $('panel').innerHTML=head+`<p><b>Szkic jest na Vinted</b> (ID ${safe(job.draft_vinted_item_id)}). Stare ogłoszenie zostało usunięte, więc do publikacji przedmiot nie jest widoczny dla kupujących.</p><ol><li>Otwórz Vinted i znajdź szkic wśród swoich ogłoszeń.</li><li>Podmień zdjęcia (HQ wgrało obecne).</li><li>Opublikuj szkic.</li></ol>${job.check_requested_at?'<p class="notice small">Sprawdzam szkice na Vinted (zwykle do 2 minut)…</p>':'<p class="row-actions"><button id="checkBtn">Opublikowałem — sprawdź teraz</button></p>'}<p class="muted small">Po kliknięciu HQ raz odczyta każdy szkic czekający na publikację i od razu przeniesie DEN na opublikowane ogłoszenie, dopisując zdarzenie w Ledgerze. Bez kliknięcia zrobi to samo przy najbliższym odczycie konta (za dnia do godziny, w nocy do 3 godzin).</p>${job.error?`<p class="notice">${safe(job.error)}</p>`:''}${steps(job)}<details><summary class="muted small">Nie publikujesz tego szkicu?</summary><p class="muted small">Anulowanie tylko kończy czekanie HQ — nie usuwa szkicu i nie przywraca starego ogłoszenia. DEN trafi wtedy do Spraw jako usunięte ogłoszenie.</p><button class="secondary" id="cancelBtn">Anuluj czekanie</button></details><span id="panelNote" class="muted small"></span>`;
+    $('cancelBtn').onclick=()=>cancel(job,'Anulować czekanie na publikację szkicu?');
+    $('checkBtn')&&($('checkBtn').onclick=()=>checkDrafts());
+    if(job.check_requested_at)poll=setTimeout(refreshJobs,5000);
+    return;
   }
   const canRetry=job.mode==='PUBLISH'&&job.backup&&!job.new_vinted_item_id&&!job.draft_vinted_item_id;
   $('panel').innerHTML=head+`<p class="bad">${safe(job.error||'Relist nie zakończył się.')}</p>${steps(job)}<p class="row-actions">${canRetry?'<button id="retryBtn">Sprawdź i opublikuj</button>':''}${job.new_vinted_item_id?'':'<button class="secondary" id="cancelBtn">Zamknij zlecenie</button>'}<span id="panelNote" class="muted small"></span></p>${canRetry?'<p class="muted small">„Sprawdź i opublikuj” niczego nie usuwa: najpierw upewnia się, że stare ogłoszenie zniknęło i że nie ma już opublikowanej kopii, potem publikuje z kopii w HQ.</p>':''}`;
@@ -149,6 +152,13 @@ async function confirmRelist(job){
 async function requestPreview(){
   const btn=$('previewBtn');if(btn)btn.disabled=true;say('Zlecam podgląd…');
   const{error}=await sb.rpc('request_hq_relist_preview',{p_item_id:itemId});
+  if(error){if(btn)btn.disabled=false;say(error.message,'bad small');return;}
+  await wake();await refreshJobs();
+}
+
+async function checkDrafts(){
+  const btn=$('checkBtn');if(btn)btn.disabled=true;
+  const{error}=await sb.rpc('request_hq_draft_check');
   if(error){if(btn)btn.disabled=false;say(error.message,'bad small');return;}
   await wake();await refreshJobs();
 }

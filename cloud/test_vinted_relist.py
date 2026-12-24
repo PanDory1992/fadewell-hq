@@ -253,3 +253,31 @@ class RetryTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DraftCheckTest(unittest.TestCase):
+    def check(self, cur=None, gone=False):
+        client = FakeClient(gw.Guard(budget=10), cur=cur)
+        client.deleted = gone
+        store = Store()
+        row = job(state='DRAFT_READY', draft_vinted_item_id='7000000003')
+        out = rl.run_draft_check(client, row, save=store.save, rpc=store.rpc)
+        return out, store, client
+
+    def test_published_draft_is_linked_with_one_read(self):
+        out, store, client = self.check(listing(id=7000000003, is_draft=False))
+        self.assertEqual(out['state'], 'DONE')
+        self.assertEqual(client.calls, [('read', 7000000003)])
+        self.assertEqual(store.rpcs[0][0], 'link_hq_owner_relist')
+        self.assertEqual(store.rpcs[0][1]['p_new_id'], '7000000003')
+
+    def test_still_a_draft_keeps_waiting(self):
+        out, store, _ = self.check(listing(id=7000000003, is_draft=True))
+        self.assertEqual(out['state'], 'DRAFT_READY')
+        self.assertEqual(store.rpcs, [])
+        self.assertIn('szkic', merged(store)['steps'][-1]['note'])
+
+    def test_gone_draft_is_never_guessed(self):
+        out, store, _ = self.check(gone=True)
+        self.assertEqual(out['state'], 'DRAFT_READY')
+        self.assertEqual(store.rpcs, [])

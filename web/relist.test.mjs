@@ -16,4 +16,5 @@ assert.doesNotMatch(page, /delete_item|publish_item|relist_item/, 'the page neve
 assert.match(ledger, /relist\.html\?item=/, 'the Ledger card links to the relist page');
 assert.match(ops, /RELIST_FAILED:/, 'Sprawy explain relist cases');
 assert.match(ops, /relist\.html\?job=/, 'relist cases open the relist page');
+assert.match(page, /request_hq_draft_check/, 'the owner can ask HQ to check published drafts now');
 console.log('relist page contract: ok');
