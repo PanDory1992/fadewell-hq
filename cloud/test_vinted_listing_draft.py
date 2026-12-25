@@ -55,6 +55,12 @@ class CreateTest(unittest.TestCase):
         self.assertEqual(out['state'], 'FAILED')
         self.assertEqual(client.calls, [])
 
+    def test_server_error_asks_to_check_drafts(self):
+        client, store = FakeClient(gw.Guard(budget=10), draft=R(520, None)), Store()
+        out = ld.run_create(client, client.guard, row(), save=store.save, storage_get=storage, workdir=tempfile.mkdtemp())
+        self.assertEqual(out['state'], 'FAILED')
+        self.assertIn('zajrzyj do szkiców', merged(store)['error'])
+
     def test_refused_draft_fails(self):
         client, store = FakeClient(gw.Guard(budget=10), draft=R(400, {'code': 99, 'message': 'invalid'})), Store()
         out = ld.run_create(client, client.guard, row(), save=store.save, storage_get=storage, workdir=tempfile.mkdtemp())

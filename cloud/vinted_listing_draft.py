@@ -92,6 +92,10 @@ def run_create(client, guard, row: dict, *, save, storage_get, workdir: str) -> 
     draft_id = ((r.data or {}).get('draft') or {}).get('id') if r.ok and isinstance(r.data, dict) else None
     if not draft_id:
         job.step('draft', False, r.error_reason)
+        if (r.status or 0) >= 500:  # a server error does not prove nothing was saved
+            return job.end('FAILED', f'Vinted odpowiedział błędem serwera ({r.status}) przy tworzeniu szkicu. Zwykle szkic '
+                                     'wtedy nie powstaje, ale zajrzyj do szkiców w Vinted i usuń ewentualny duplikat, '
+                                     'zanim zlecisz ten szkic ponownie.')
         return job.end('FAILED', f'Vinted nie utworzył szkicu ({r.error_reason or r.status}). Zdjęcia mogły zostać '
                                  'wgrane, ale bez szkicu nie są nigdzie widoczne.')
     job.step('draft', note=str(draft_id))
