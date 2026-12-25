@@ -333,6 +333,10 @@ def _draft_flow(client, guard, job: Job, old: str, fields: dict, local: list[str
     draft_id = ((r.data or {}).get('draft') or {}).get('id') if r.ok and isinstance(r.data, dict) else None
     if not draft_id:
         job.step('draft', False, r.error_reason)
+        if (r.status or 0) >= 500:  # a server error does not prove nothing was saved
+            return job.end('FAILED', f'Vinted odpowiedział błędem serwera ({r.status}) przy tworzeniu szkicu. Stare ogłoszenie '
+                                     'jest nietknięte. Zwykle szkic wtedy nie powstaje, ale zajrzyj do szkiców w Vinted i '
+                                     'usuń ewentualny duplikat, zanim zlecisz relist ponownie.')
         return job.end('FAILED', f'Vinted nie utworzył szkicu ({r.error_reason or r.status}). Stare ogłoszenie jest nietknięte.')
     job.step('draft', note=str(draft_id))
     job.save(draft_vinted_item_id=str(draft_id))
