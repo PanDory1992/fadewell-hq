@@ -40,6 +40,7 @@ Deno.serve(async request => {
   const payload = await request.json().catch(() => ({}));
   if (payload?.action === 'unstick') return json({ cancelled: await unstickRuns() });
   if (payload?.action === 'safety') return json(await safety(payload?.paused === true));
+  if (payload?.action === 'safety_report') return json(await report(await safetyState()));
   const workflow = String(payload?.workflow || '');
   const target = workflows.get(workflow);
   if (!target) return json({ error: 'Unsupported workflow.' }, 400);
@@ -127,5 +128,38 @@ async function safety(paused: boolean) {
     }
   }
   const toggled = await github(`/actions/workflows/vinted-order-reconcile.yml/${paused ? 'disable' : 'enable'}`, { method: 'PUT' });
-  return { paused, cancelled, reconcile: toggled.ok ? (paused ? 'disabled' : 'enabled') : `HTTP ${toggled.status}` };
+  // Self-check (27.12.2026): read back what GitHub now says and report it to HQ.
+  if (paused && cancelled.length) await new Promise(resolve => setTimeout(resolve, 8_000));
+  const state = await safetyState();
+  await report({ ...state, cancelled: cancelled.length, toggle: toggled.ok ? 'ok' : `HTTP ${toggled.status}` });
+  return { paused, cancelled, reconcile: toggled.ok ? (paused ? 'disabled' : 'enabled') : `HTTP ${toggled.status}`, state };
+}
+
+// Current GitHub side of the switch: the nightly reconcile's state and how many
+// Vinted account runs are still queued or running (the storefront is not counted).
+async function safetyState() {
+  const workflow = await github('/actions/workflows/vinted-order-reconcile.yml');
+  const reconcile_state = workflow.ok ? String((await workflow.json()).state || 'unknown') : `HTTP ${workflow.status}`;
+  let running = 0;
+  for (const status of ['in_progress', 'queued', 'waiting', 'pending']) {
+    const listed = await github(`/actions/runs?status=${status}&per_page=50`);
+    if (!listed.ok) continue;
+    for (const run of (await listed.json()).workflow_runs || []) {
+      const file = String(run.path || '').split('/').pop();
+      if (watched.has(file) && file !== 'storefront-sync.yml') running += 1;
+    }
+  }
+  return { reconcile_state, running, read_at: new Date().toISOString() };
+}
+
+async function report(result: Record<string, unknown>) {
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (!serviceKey) return { ...result, reported: false };
+  const sent = await fetch(`${projectUrl}/rest/v1/rpc/report_hq_vinted_safety_github`, {
+    method: 'POST',
+    headers: { apikey: serviceKey, authorization: `Bearer ${serviceKey}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ p_result: result }),
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => null);
+  return { ...result, reported: !!sent?.ok };
 }

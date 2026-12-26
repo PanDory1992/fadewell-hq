@@ -34,6 +34,11 @@ Deno.serve(async (request) => {
   if (!githubToken) return reply({ error: 'Manual collector trigger is not configured.' }, 503);
 
   const body = await request.json().catch(() => ({})) as { status_only?: boolean; since?: string };
+  // Hot button: while HQ traffic on the Vinted account is paused, no manual read starts.
+  if (!body.status_only) {
+    const { data: safety } = await db.from('hq_vinted_safety').select('paused').eq('id', true).maybeSingle();
+    if (safety?.paused) return reply({ status: 'paused' });
+  }
 
   const active = await github('/repos/PanDory1992/fadewell-hq/actions/workflows/vinted-cloud-sync.yml/runs?per_page=20');
   if (!active.ok) return reply({ error: 'Could not inspect collector status.' }, 502);
