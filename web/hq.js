@@ -45,8 +45,25 @@ export async function shell(active){
   const {data:owner,error}=await sb.rpc('claim_first_hq_owner');
   if(error||!owner){$('status').textContent=error?.message||'To konto nie ma dostępu ownera.';return false;}
   $('login').hidden=true;$('logout').hidden=false;$('status').textContent=session.user.email||'HQ owner';
+  hotButton().catch(()=>{});
   document.addEventListener('hq:data-refreshed',()=>{const status=$('status');if(status)status.textContent='Dane HQ zaktualizowane';if(active==='index.html'&&!sessionStorage.getItem('hq-home-refreshed')){sessionStorage.setItem('hq-home-refreshed','1');setTimeout(()=>location.reload(),250)}},{once:true});
   return true;
+}
+
+// Gorący guzik / Odpalaj maszynę (26.12.2026): one switch for all HQ traffic on the Vinted account.
+async function hotButton(){
+  let bar=document.getElementById('hotButton');
+  if(!bar){bar=document.createElement('div');bar.id='hotButton';$('nav').after(bar);}
+  const {data,error}=await sb.from('hq_vinted_safety').select('paused,reason,changed_at,changed_via').eq('id',true).maybeSingle();
+  if(error){bar.hidden=true;return;}
+  const paused=!!data?.paused;
+  bar.hidden=false;bar.className='hot-bar '+(paused?'hot-paused':'hot-live');
+  bar.innerHTML=paused
+    ?`<span><b>Ruch HQ na koncie Vinted wstrzymany</b> <span class="small">od ${safe(dateTime(data.changed_at))}${data.reason?` · ${safe(data.reason)}`:''}</span></span><button id="hotResume" class="hot-go">Odpalaj maszynę</button>`
+    :`<span class="small muted">Ruch HQ na koncie Vinted: działa</span><button id="hotPause" class="hot-danger" title="Natychmiast wstrzymuje cały ruch HQ na Twoim koncie Vinted">🔥 Gorący guzik</button>`;
+  const run=async(pausedNext,reason,button)=>{button.disabled=true;const {error}=await sb.rpc('set_hq_vinted_pause',{p_paused:pausedNext,p_reason:reason||null});if(error){button.disabled=false;alert(error.message);return;}await hotButton();};
+  if(paused)$('hotResume').onclick=e=>{if(confirm('Odpalić maszynę? HQ wznowi godzinny odczyt konta, wykonawcę relistów, szkiców i czatu, zdjęcia zakupów i nocne uzgadnianie zamówień. Czekające zlecenia ruszą po kolei.'))run(false,'Wznowione przyciskiem Odpalaj maszynę',e.currentTarget)};
+  else $('hotPause').onclick=e=>{const reason=prompt('Gorący guzik: HQ natychmiast przestanie łączyć się z Twoim kontem Vinted (odczyty, relisty, szkice, czat, zamówienia) i przerwie trwające przebiegi. Nic nie zostanie usunięte. Powód (opcjonalnie):','');if(reason!==null)run(true,reason||'Gorący guzik',e.currentTarget)};
 }
 
 function buildData({ledgerItems,legacyItems,snapshotCycles,reviews,events,eventsError,relistCandidates,relistCandidatesError,gmailEvents,gmailError,latestGmailBusinessEvents,latestGmailBusinessEventsError,transactionExceptions,transactionExceptionsError,qualityReport,qualityReportError,collectorHealth,collectorHealthError,emailSyncState,emailSyncError,emailSyncRuns,emailSyncRunsError,collectorRuns,collectorRunsError}){

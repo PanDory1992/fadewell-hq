@@ -121,6 +121,13 @@ class Hq:
         row = self.rpc('claim_hq_draft_check', {'p_run_id': run_id})
         return row if isinstance(row, dict) and row.get('id') else None
 
+    def vinted_paused(self) -> bool:
+        r = requests.get(f'{self.base}/hq_vinted_safety', headers=self.headers, params={'select': 'paused', 'id': 'eq.true'}, timeout=30)
+        if r.status_code == 404:
+            return False
+        r.raise_for_status()
+        return bool(r.json() and r.json()[0].get('paused'))
+
     def claim_listing_draft(self, run_id: str):
         row = self.rpc('claim_hq_listing_draft', {'p_run_id': run_id})
         return row if isinstance(row, dict) and row.get('id') else None
@@ -317,6 +324,9 @@ def main() -> int:
     env = dict(os.environ)
     hq = Hq(env['SUPABASE_URL'], env['SUPABASE_SERVICE_ROLE_KEY'])
     run_id = env.get('GITHUB_RUN_ID') or 'local'
+    if hq.vinted_paused():
+        print('::notice title=Hot button::Ruch HQ na koncie Vinted jest wstrzymany — nic nie uruchomiono.')
+        return 0
     hq.rpc('expire_hq_vinted_gateway_calls', {})
     contracts = schemas()
     gateway = None

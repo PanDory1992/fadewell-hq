@@ -180,3 +180,9 @@ dialog::backdrop { background: #24333d88; }
 .metric a.metric-link { color: inherit; text-decoration: none; }
 .metric a.metric-link:hover .label { color: var(--brown); }
 .session-alert { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; }
+
+/* Gorący guzik / Odpalaj maszynę */
+.hot-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:8px 12px;margin:8px 0 14px;border:1px solid var(--line)}
+.hot-paused{background:#f3e2d3;border-color:#8f2d1f}
+.hot-danger{background:#8f2d1f;border-color:#8f2d1f;color:#fff}
+.hot-go{background:#2f5d3a;border-color:#2f5d3a;color:#fff}

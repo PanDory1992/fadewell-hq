@@ -39,6 +39,7 @@ Deno.serve(async request => {
 
   const payload = await request.json().catch(() => ({}));
   if (payload?.action === 'unstick') return json({ cancelled: await unstickRuns() });
+  if (payload?.action === 'safety') return json(await safety(payload?.paused === true));
   const workflow = String(payload?.workflow || '');
   const target = workflows.get(workflow);
   if (!target) return json({ error: 'Unsupported workflow.' }, 400);
@@ -106,4 +107,25 @@ async function unstickRuns(): Promise<number[]> {
     }
   }
   return cancelled;
+}
+
+// Hot button (26.12.2026): paused -> cancel every Vinted account run that is queued
+// or running and switch the nightly order reconcile off; resumed -> switch it on.
+// The public storefront read is not touched.
+async function safety(paused: boolean) {
+  const cancelled: number[] = [];
+  if (paused) {
+    for (const status of ['in_progress', 'queued', 'waiting', 'pending']) {
+      const listed = await github(`/actions/runs?status=${status}&per_page=50`);
+      if (!listed.ok) continue;
+      for (const run of (await listed.json()).workflow_runs || []) {
+        const file = String(run.path || '').split('/').pop();
+        if (!watched.has(file) || file === 'storefront-sync.yml') continue;
+        const done = await github(`/actions/runs/${run.id}/cancel`, { method: 'POST' });
+        if (done.ok || done.status === 409) cancelled.push(run.id);
+      }
+    }
+  }
+  const toggled = await github(`/actions/workflows/vinted-order-reconcile.yml/${paused ? 'disable' : 'enable'}`, { method: 'PUT' });
+  return { paused, cancelled, reconcile: toggled.ok ? (paused ? 'disabled' : 'enabled') : `HTTP ${toggled.status}` };
 }
