@@ -45,6 +45,8 @@ jobs:
         run: node web/relist.test.mjs
       - name: Listing drafts page contract
         run: node web/drafts.test.mjs
+      - name: Hot button contract
+        run: node web/hot-button.test.mjs
       - name: Listing price estimate
         run: node scripts/test_listing_price_estimate.mjs
       - name: Check owner-confirmed measurement form

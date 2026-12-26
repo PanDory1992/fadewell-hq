@@ -231,9 +231,14 @@ class PurchaseTest(Base):
 
 
 class FakeStore:
+    paused = False
+
     def __init__(self, legacy=None, fail=False):
         self.legacy, self.fail, self.saves = legacy, fail, 0
         self.cookies, self.source, self.iat = None, None, 0
+
+    def vinted_paused(self):
+        return self.paused
 
     def load_session(self):
         return gw.SessionState(dict(self.cookies), self.source, 'store') if self.cookies else None
@@ -251,6 +256,13 @@ class FakeStore:
 
 
 class StoreTest(Base):
+    def test_hot_button_stops_before_any_session(self):
+        store = FakeStore()
+        store.paused = True
+        with self.assertRaises(gw.VintedPaused):
+            gw.build('', store=store)
+        self.assertEqual(store.saves, 0)
+
     def test_seed_and_legacy_sealed_state_migrate_into_vault(self):
         s = seed()
         store = FakeStore()
@@ -348,6 +360,9 @@ class ToolsTest(Base):
         class FakeHq:
             def __init__(self, *a):
                 pass
+
+            def vinted_paused(self):
+                return False
 
             def rpc(self, name, body):
                 return 0

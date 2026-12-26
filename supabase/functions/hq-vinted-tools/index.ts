@@ -74,7 +74,7 @@ Deno.serve(async request => {
     // limits); start the worker that drains both queues.
     if (!githubToken) return reply({ error: 'Gateway worker trigger is not configured.' }, 503);
     const started = await wakeWorker();
-    return reply({ ok: true, started }, 202);
+    return reply({ ok: true, started, paused: !started && (await db.from('hq_vinted_safety').select('paused').eq('id', true).maybeSingle()).data?.paused === true }, 202);
   }
 
   const capability = String(body.capability || '');
@@ -94,6 +94,9 @@ Deno.serve(async request => {
 });
 
 async function wakeWorker(): Promise<boolean> {
+  // Hot button: while Vinted traffic is paused, nothing wakes the worker (calls wait).
+  const { data: safety } = await db.from('hq_vinted_safety').select('paused').eq('id', true).maybeSingle();
+  if (safety?.paused) return false;
   const runs = await github('/repos/PanDory1992/fadewell-hq/actions/workflows/vinted-gateway-tool.yml/runs?status=queued&per_page=1');
   const queued = runs.ok ? ((await runs.json()).total_count || 0) : 0;
   if (queued) return true;

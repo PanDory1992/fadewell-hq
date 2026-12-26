@@ -75,6 +75,10 @@ class GatewayStop(Exception):
         self.reason = reason
 
 
+class VintedPaused(Exception):
+    """The owner's hot button is on: no HQ traffic on the Vinted account."""
+
+
 class ConfigError(Exception):
     pass
 
@@ -177,6 +181,16 @@ class SupabaseStore:
         if env.get('SUPABASE_URL') and env.get('SUPABASE_SERVICE_ROLE_KEY'):
             return cls(env['SUPABASE_URL'], env['SUPABASE_SERVICE_ROLE_KEY'], env.get('GITHUB_RUN_ID') or 'gateway')
         return None
+
+    def vinted_paused(self) -> bool:
+        """Hot button state (hq_vinted_safety). A missing table means the switch is not installed yet."""
+        r = self.requests.get(f'{self.base}/hq_vinted_safety', headers=self.headers,
+                              params={'select': 'paused', 'id': 'eq.true'}, timeout=30)
+        if r.status_code == 404:
+            return False
+        r.raise_for_status()
+        rows = r.json()
+        return bool(rows and rows[0].get('paused'))
 
     def load_session(self) -> Optional[SessionState]:
         """Current session from Supabase Vault (written by workers and by the HQ re-login)."""
@@ -331,6 +345,8 @@ class Gateway:
 
 def build(seed: str, sealed_path: Optional[Path] = None, *, store: Optional[SupabaseStore] = None,
           budget: int = DEFAULT_BUDGET, pace_s: float = DEFAULT_PACE_S, allow_shared_refresh: bool = False) -> Gateway:
+    if store is not None and store.vinted_paused():
+        raise VintedPaused('Gorący guzik: ruch HQ na koncie Vinted jest wstrzymany.')
     state = choose_state(seed, sealed_path, store)
     up_http.RATE_PACE = max(float(pace_s), 0.6)
     holder: dict = {}
