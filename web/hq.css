@@ -186,3 +186,10 @@ dialog::backdrop { background: #24333d88; }
 .hot-paused{background:#f3e2d3;border-color:#8f2d1f}
 .hot-danger{background:#8f2d1f;border-color:#8f2d1f;color:#fff}
 .hot-go{background:#2f5d3a;border-color:#2f5d3a;color:#fff}
+.hot-result{flex-basis:100%;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;padding:6px 8px;font-size:.92em}
+.hot-result b{flex-basis:100%}
+.hot-ok{background:#e4efe2;border-left:3px solid #2f5d3a}
+.hot-checking{background:#f4f1e6;border-left:3px solid #9a7b2c}
+.hot-problem{background:#f6dcd6;border-left:3px solid #8f2d1f}
+.hot-check.hot-fail{color:#8f2d1f;font-weight:600}
+.hot-check.hot-wait{color:#6b5a2a}
