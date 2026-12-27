@@ -3,7 +3,7 @@
 // Every call goes to the owner-only Edge function hq-vinted-tools, is queued in
 // hq_vinted_gateway_calls and executed by the GitHub worker. All Vinted text is
 // rendered as text (never HTML): descriptions and messages are untrusted.
-import {$, sb, dateTime} from './hq.js?v=20261202-live-refresh';
+import {$, sb, dateTime} from './hq.js?v=20261227-hot-button';
 
 const manifest = globalThis.VG2_MANIFEST;
 const KIND = {read: 'Odczyt', write: 'Zapis', automation: 'Automatyzacja', checkout: 'Checkout'};
