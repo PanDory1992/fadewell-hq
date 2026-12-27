@@ -26,3 +26,5 @@ assert.match(check, /if not p_paused then perform public\.dispatch_hq_scheduler\
 assert.match(scheduler, /report_hq_vinted_safety_github/, 'GitHub state is reported back');
 assert.match(refresh, /if \(safety\?\.paused\) return reply\(\{ status: 'paused' \}\)/, 'manual refresh respects the hot button');
 console.log('hot button self-check contract: ok');
+assert.match(hq, /const verdict=page!=='operations\.html'\?'':/, 'the check result shows only in Sprawy i system');
+console.log('hot button verdict placement: ok');
