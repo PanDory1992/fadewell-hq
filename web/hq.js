@@ -45,7 +45,7 @@ export async function shell(active){
   const {data:owner,error}=await sb.rpc('claim_first_hq_owner');
   if(error||!owner){$('status').textContent=error?.message||'To konto nie ma dostępu ownera.';return false;}
   $('login').hidden=true;$('logout').hidden=false;$('status').textContent=session.user.email||'HQ owner';
-  hotButton().catch(()=>{});
+  hotButton(active).catch(()=>{});
   document.addEventListener('hq:data-refreshed',()=>{const status=$('status');if(status)status.textContent='Dane HQ zaktualizowane';if(active==='index.html'&&!sessionStorage.getItem('hq-home-refreshed')){sessionStorage.setItem('hq-home-refreshed','1');setTimeout(()=>location.reload(),250)}},{once:true});
   return true;
 }
@@ -54,7 +54,8 @@ export async function shell(active){
 // Self-check (27.12.2026): after either button HQ checks on its own that everything
 // really started (or stopped) and shows the result here; it refreshes while checking.
 let hotTimer;
-async function hotButton(){
+// The check result is shown only in "Sprawy i system" (Miki, 27.12.2026); other pages keep the button.
+async function hotButton(page){
   let bar=document.getElementById('hotButton');
   if(!bar){bar=document.createElement('div');bar.id='hotButton';$('nav').after(bar);}
   const {data,error}=await sb.from('hq_vinted_safety').select('paused,reason,changed_at,changed_via,check_state,check_result,check_finished_at').eq('id',true).maybeSingle();
@@ -65,7 +66,7 @@ async function hotButton(){
   const mark={ok:'✓',wait:'…',fail:'✗'};
   const list=checks.map(c=>`<span class="hot-check hot-${safe(c.state)}">${mark[c.state]||'·'} ${safe(c.label)}: ${safe(c.detail||'')}</span>`).join('');
   const when=data?.check_finished_at?safe(dateTime(data.check_finished_at)):'';
-  const verdict=state==='CHECKING'
+  const verdict=page!=='operations.html'?'':state==='CHECKING'
     ?`<div class="hot-result hot-checking"><b>${paused?'Sprawdzam, czy wszystko stanęło…':'Maszyna rusza — sprawdzam, czy wszystko działa…'}</b>${list}</div>`
     :state==='OK'
       ?`<div class="hot-result hot-ok"><b>${paused?'✅ Wszystko stoi — sprawdzone':'✅ Wszystko działa po staremu — sprawdzone'} ${when}</b>${list}</div>`
@@ -77,10 +78,10 @@ async function hotButton(){
     ?`<span><b>Ruch HQ na koncie Vinted wstrzymany</b> <span class="small">od ${safe(dateTime(data.changed_at))}${data.reason?` · ${safe(data.reason)}`:''}</span></span><button id="hotResume" class="hot-go">Odpalaj maszynę</button>`
     :`<span class="small muted">Ruch HQ na koncie Vinted: działa</span><button id="hotPause" class="hot-danger" title="Natychmiast wstrzymuje cały ruch HQ na Twoim koncie Vinted">🔥 Gorący guzik</button>`)+verdict;
   clearTimeout(hotTimer);
-  if(state==='CHECKING')hotTimer=setTimeout(()=>hotButton().catch(()=>{}),15000);
-  const run=async(pausedNext,reason,button)=>{button.disabled=true;const {error}=await sb.rpc('set_hq_vinted_pause',{p_paused:pausedNext,p_reason:reason||null});if(error){button.disabled=false;alert(error.message);return;}await hotButton();};
-  if(paused)$('hotResume').onclick=e=>{if(confirm('Odpalić maszynę? HQ wznowi godzinny odczyt konta, wykonawcę relistów, szkiców i czatu, zdjęcia zakupów i nocne uzgadnianie zamówień, od razu raz odczyta konto i samo sprawdzi, czy wszystko ruszyło. Czekające zlecenia ruszą po kolei.'))run(false,'Wznowione przyciskiem Odpalaj maszynę',e.currentTarget)};
-  else $('hotPause').onclick=e=>{const reason=prompt('Gorący guzik: HQ natychmiast przestanie łączyć się z Twoim kontem Vinted (odczyty, relisty, szkice, czat, zamówienia), przerwie trwające przebiegi i sprawdzi, czy wszystko stanęło. Nic nie zostanie usunięte. Powód (opcjonalnie):','');if(reason!==null)run(true,reason||'Gorący guzik',e.currentTarget)};
+  if(state==='CHECKING'&&page==='operations.html')hotTimer=setTimeout(()=>hotButton(page).catch(()=>{}),15000);
+  const run=async(pausedNext,reason,button)=>{button.disabled=true;const {error}=await sb.rpc('set_hq_vinted_pause',{p_paused:pausedNext,p_reason:reason||null});if(error){button.disabled=false;alert(error.message);return;}await hotButton(page);};
+  if(paused)$('hotResume').onclick=e=>{if(confirm('Odpalić maszynę? HQ wznowi godzinny odczyt konta, wykonawcę relistów, szkiców i czatu, zdjęcia zakupów i nocne uzgadnianie zamówień, od razu raz odczyta konto i samo sprawdzi, czy wszystko ruszyło (wynik w zakładce Sprawy i system). Czekające zlecenia ruszą po kolei.'))run(false,'Wznowione przyciskiem Odpalaj maszynę',e.currentTarget)};
+  else $('hotPause').onclick=e=>{const reason=prompt('Gorący guzik: HQ natychmiast przestanie łączyć się z Twoim kontem Vinted (odczyty, relisty, szkice, czat, zamówienia), przerwie trwające przebiegi i sprawdzi, czy wszystko stanęło (wynik w zakładce Sprawy i system). Nic nie zostanie usunięte. Powód (opcjonalnie):','');if(reason!==null)run(true,reason||'Gorący guzik',e.currentTarget)};
 }
 
 function buildData({ledgerItems,legacyItems,snapshotCycles,reviews,events,eventsError,relistCandidates,relistCandidatesError,gmailEvents,gmailError,latestGmailBusinessEvents,latestGmailBusinessEventsError,transactionExceptions,transactionExceptionsError,qualityReport,qualityReportError,collectorHealth,collectorHealthError,emailSyncState,emailSyncError,emailSyncRuns,emailSyncRunsError,collectorRuns,collectorRunsError}){
